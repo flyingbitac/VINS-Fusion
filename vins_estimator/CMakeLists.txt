@@ -18,6 +18,23 @@ find_package(catkin REQUIRED COMPONENTS
 
 find_package(OpenCV 4 REQUIRED)
 
+option(VINS_ENABLE_RKGPU "Build the optional RK3588 OpenGL ES GFTT backend" ON)
+set(RKGPU_LIBRARIES "")
+if(VINS_ENABLE_RKGPU)
+    find_path(EGL_INCLUDE_DIR EGL/egl.h)
+    find_path(GLES3_INCLUDE_DIR GLES3/gl31.h)
+    find_library(EGL_LIBRARY EGL)
+    find_library(GLESV2_LIBRARY GLESv2)
+    if(EGL_INCLUDE_DIR AND GLES3_INCLUDE_DIR AND EGL_LIBRARY AND GLESV2_LIBRARY)
+        add_definitions(-DVINS_HAS_RKGPU=1)
+        include_directories(${EGL_INCLUDE_DIR} ${GLES3_INCLUDE_DIR})
+        set(RKGPU_LIBRARIES ${EGL_LIBRARY} ${GLESV2_LIBRARY})
+        message(STATUS "RK GPU GFTT backend enabled")
+    else()
+        message(WARNING "EGL/GLES3 development files not found; building CPU-only frontend")
+    endif()
+endif()
+
 # message(WARNING "OpenCV_VERSION: ${OpenCV_VERSION}")
 
 find_package(Ceres REQUIRED)
@@ -49,8 +66,9 @@ add_library(vins_lib
     src/initial/initial_aligment.cpp
     src/initial/initial_sfm.cpp
     src/initial/initial_ex_rotation.cpp
-    src/featureTracker/feature_tracker.cpp)
-target_link_libraries(vins_lib ${catkin_LIBRARIES} ${OpenCV_LIBS} ${CERES_LIBRARIES})
+    src/featureTracker/feature_tracker.cpp
+    src/featureTracker/rkgpu_gftt.cpp)
+target_link_libraries(vins_lib ${catkin_LIBRARIES} ${OpenCV_LIBS} ${CERES_LIBRARIES} ${RKGPU_LIBRARIES})
 
 
 add_executable(vins_node src/rosNodeTest.cpp)
@@ -61,4 +79,7 @@ target_link_libraries(kitti_odom_test vins_lib)
 
 add_executable(kitti_gps_test src/KITTIGPSTest.cpp)
 target_link_libraries(kitti_gps_test vins_lib) 
+
+add_executable(rkgpu_gftt_benchmark src/featureTracker/rkgpu_gftt_benchmark.cpp)
+target_link_libraries(rkgpu_gftt_benchmark vins_lib)
 

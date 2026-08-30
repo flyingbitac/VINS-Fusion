@@ -45,6 +45,8 @@ int MIN_DIST;
 double F_THRESHOLD;
 int SHOW_TRACK;
 int FLOW_BACK;
+std::string FRONTEND_BACKEND = "auto";
+bool RKGPU_TIMING = false;
 
 
 template <typename T>
@@ -88,6 +90,16 @@ void readParameters(std::string config_file)
     ros::param::get("~show_track", SHOW_TRACK);
     // SHOW_TRACK = fsSettings["show_track"];
     FLOW_BACK = fsSettings["flow_back"];
+
+    ros::param::param<std::string>("~frontend_backend", FRONTEND_BACKEND, "auto");
+    ros::param::param<bool>("~rkgpu_timing", RKGPU_TIMING, false);
+    if (FRONTEND_BACKEND != "auto" && FRONTEND_BACKEND != "rkgpu" && FRONTEND_BACKEND != "cpu")
+    {
+        ROS_WARN_STREAM("Unknown frontend_backend='" << FRONTEND_BACKEND << "'; using cpu");
+        FRONTEND_BACKEND = "cpu";
+    }
+    ROS_INFO_STREAM("Feature detector backend: " << FRONTEND_BACKEND
+                    << ", rkgpu_timing=" << (RKGPU_TIMING ? "true" : "false"));
 
     MULTIPLE_THREAD = fsSettings["multiple_thread"];
 

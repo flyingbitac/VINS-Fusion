@@ -50,6 +50,15 @@ FeatureTracker::FeatureTracker()
     stereo_cam = 0;
     n_id = 0;
     hasPrediction = false;
+    rkgpu_gftt.reset(new RkGpuGftt());
+    rkgpu_disabled = false;
+    rkgpu_renderer_logged = false;
+    rkgpu_fallback_count = 0;
+}
+
+void FeatureTracker::shutdownGpu()
+{
+    rkgpu_gftt->shutdown();
 }
 
 void FeatureTracker::setMask()
@@ -181,7 +190,41 @@ map<int, vector<pair<int, Eigen::Matrix<double, 7, 1>>>> FeatureTracker::trackIm
                 cout << "mask is empty " << endl;
             if (mask.type() != CV_8UC1)
                 cout << "mask type wrong " << endl;
-            cv::goodFeaturesToTrack(cur_img, n_pts, MAX_CNT - cur_pts.size(), 0.01, MIN_DIST, mask);
+            bool detected_on_gpu = false;
+            if (FRONTEND_BACKEND != "cpu" && !rkgpu_disabled)
+            {
+                RkGpuGfttTiming timing;
+                std::string error;
+                detected_on_gpu = rkgpu_gftt->detect(cur_img, mask, n_max_cnt,
+                                                     0.01, MIN_DIST, n_pts,
+                                                     timing, error);
+                if (detected_on_gpu)
+                {
+                    if (!rkgpu_renderer_logged)
+                    {
+                        ROS_INFO_STREAM("RK GPU GFTT enabled; renderer=" << rkgpu_gftt->renderer());
+                        rkgpu_renderer_logged = true;
+                    }
+                    if (RKGPU_TIMING)
+                    {
+                        ROS_INFO_STREAM_THROTTLE(5.0,
+                            "RK GPU GFTT response=" << timing.response_ms
+                            << " ms selection=" << timing.selection_ms
+                            << " ms total=" << timing.total_ms
+                            << " new_points=" << n_pts.size()
+                            << " fallback_count=" << rkgpu_fallback_count);
+                    }
+                }
+                else
+                {
+                    rkgpu_disabled = true;
+                    ++rkgpu_fallback_count;
+                    ROS_WARN_STREAM("RK GPU GFTT unavailable; permanently falling back to CPU"
+                                    << " (fallback_count=" << rkgpu_fallback_count << "): " << error);
+                }
+            }
+            if (!detected_on_gpu)
+                cv::goodFeaturesToTrack(cur_img, n_pts, n_max_cnt, 0.01, MIN_DIST, mask);
         }
         else
             n_pts.clear();

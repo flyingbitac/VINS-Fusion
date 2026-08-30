@@ -19,11 +19,18 @@ Estimator::Estimator(): f_manager{Rs}
 
 Estimator::~Estimator()
 {
+    processThreadRunning.store(false);
     if (MULTIPLE_THREAD)
     {
-        processThread.join();
+        if (processThread.joinable())
+            processThread.join();
         printf("join thread \n");
     }
+}
+
+void Estimator::shutdownFrontend()
+{
+    featureTracker.shutdownGpu();
 }
 
 void Estimator::clearState()
@@ -269,7 +276,7 @@ bool Estimator::IMUAvailable(double t)
 
 void Estimator::processMeasurements()
 {
-    while (1)
+    while (processThreadRunning.load())
     {
         //printf("process measurments\n");
         pair<double, map<int, vector<pair<int, Eigen::Matrix<double, 7, 1> > > > > feature;
@@ -284,6 +291,8 @@ void Estimator::processMeasurements()
                     break;
                 else
                 {
+                    if (!processThreadRunning.load())
+                        return;
                     printf("wait for imu ... \n");
                     if (! MULTIPLE_THREAD)
                         return;

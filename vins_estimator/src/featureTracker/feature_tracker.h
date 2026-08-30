@@ -18,12 +18,14 @@
 #include <csignal>
 #include <opencv2/opencv.hpp>
 #include <eigen3/Eigen/Dense>
+#include <memory>
 
 #include "camodocal/camera_models/CameraFactory.h"
 #include "camodocal/camera_models/CataCamera.h"
 #include "camodocal/camera_models/PinholeCamera.h"
 #include "../estimator/parameters.h"
 #include "../utility/tic_toc.h"
+#include "rkgpu_gftt.h"
 
 using namespace std;
 using namespace camodocal;
@@ -57,6 +59,7 @@ public:
     double distance(cv::Point2f &pt1, cv::Point2f &pt2);
     void removeOutliers(set<int> &removePtsIds);
     cv::Mat getTrackImage();
+    void shutdownGpu();
     bool inBorder(const cv::Point2f &pt);
 
     int row, col;
@@ -81,4 +84,8 @@ public:
     bool stereo_cam;
     int n_id;
     bool hasPrediction;
+    std::unique_ptr<RkGpuGftt> rkgpu_gftt;
+    bool rkgpu_disabled;
+    bool rkgpu_renderer_logged;
+    size_t rkgpu_fallback_count;
 };

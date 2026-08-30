@@ -14,6 +14,8 @@
 #include <map>
 #include <thread>
 #include <mutex>
+#include <cstdint>
+#include <atomic>
 #include <ros/ros.h>
 #include <cv_bridge/cv_bridge.h>
 #include <opencv2/opencv.hpp>
@@ -28,20 +30,43 @@ queue<sensor_msgs::PointCloudConstPtr> feature_buf;
 queue<sensor_msgs::ImageConstPtr> img0_buf;
 queue<sensor_msgs::ImageConstPtr> img1_buf;
 std::mutex m_buf;
+size_t image_queue_limit = 30;
+uint64_t img0_drop_count = 0;
+uint64_t img1_drop_count = 0;
+std::atomic<bool> sync_running(true);
+
+void trim_image_queue(queue<sensor_msgs::ImageConstPtr> &buffer,
+                      uint64_t &drop_count,
+                      const char *camera_name)
+{
+    bool dropped = false;
+    while (buffer.size() > image_queue_limit)
+    {
+        buffer.pop();
+        ++drop_count;
+        dropped = true;
+    }
+    if (dropped)
+    {
+        ROS_WARN_STREAM_THROTTLE(5.0, "VINS image backlog: dropped " << drop_count
+                                 << " old " << camera_name << " frames (queue limit "
+                                 << image_queue_limit << ")");
+    }
+}
 
 
 void img0_callback(const sensor_msgs::ImageConstPtr &img_msg)
 {
-    m_buf.lock();
+    std::lock_guard<std::mutex> lock(m_buf);
     img0_buf.push(img_msg);
-    m_buf.unlock();
+    trim_image_queue(img0_buf, img0_drop_count, "camera 0");
 }
 
 void img1_callback(const sensor_msgs::ImageConstPtr &img_msg)
 {
-    m_buf.lock();
+    std::lock_guard<std::mutex> lock(m_buf);
     img1_buf.push(img_msg);
-    m_buf.unlock();
+    trim_image_queue(img1_buf, img1_drop_count, "camera 1");
 }
 
 
@@ -70,7 +95,7 @@ cv::Mat getImageFromMsg(const sensor_msgs::ImageConstPtr &img_msg)
 // extract images with same timestamp from two topics
 void sync_process()
 {
-    while(1)
+    while(sync_running.load())
     {
         if(STEREO)
         {
@@ -129,6 +154,7 @@ void sync_process()
         std::chrono::milliseconds dura(2);
         std::this_thread::sleep_for(dura);
     }
+    estimator.shutdownFrontend();
 }
 
 
@@ -239,6 +265,14 @@ int main(int argc, char **argv)
     printf("config_file: %s\n", argv[1]);
 
     readParameters(config_file);
+    int configured_image_queue_limit = static_cast<int>(image_queue_limit);
+    n.param("image_queue_limit", configured_image_queue_limit, configured_image_queue_limit);
+    if (configured_image_queue_limit < 1)
+    {
+        ROS_WARN("image_queue_limit must be positive; using 1");
+        configured_image_queue_limit = 1;
+    }
+    image_queue_limit = static_cast<size_t>(configured_image_queue_limit);
     estimator.setParameter();
 
 #ifdef EIGEN_DONT_PARALLELIZE
@@ -267,6 +301,8 @@ int main(int argc, char **argv)
 
     std::thread sync_thread{sync_process};
     ros::spin();
+    sync_running.store(false);
+    sync_thread.join();
 
     return 0;
 }

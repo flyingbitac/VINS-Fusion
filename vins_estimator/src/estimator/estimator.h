@@ -10,6 +10,7 @@
 #pragma once
  
 #include <thread>
+#include <atomic>
 #include <mutex>
 #include <std_msgs/Header.h>
 #include <std_msgs/Float32.h>
@@ -53,6 +54,7 @@ class Estimator
     void processImage(const map<int, vector<pair<int, Eigen::Matrix<double, 7, 1>>>> &image, const double header);
     void processMeasurements();
     void changeSensorType(int use_imu, int use_stereo);
+    void shutdownFrontend();
 
     // internal
     void clearState();
@@ -103,6 +105,7 @@ class Estimator
 
     std::thread trackThread;
     std::thread processThread;
+    std::atomic<bool> processThreadRunning{true};
 
     FeatureTracker featureTracker;
 
