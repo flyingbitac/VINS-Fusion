@@ -16,7 +16,4 @@
 		<param name="rkgpu_timing" value="$(arg rkgpu_timing)"/>
 		<param name="image_queue_limit" value="$(arg image_queue_limit)"/>
 	</node>
-
-	<!-- <node name="loop_fusion" pkg="loop_fusion"  type="loop_fusion_node" args="$(arg args)" output="screen"/> -->
-
 </launch>
