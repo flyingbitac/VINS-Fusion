@@ -82,11 +82,18 @@ void printStatistics(const Estimator &estimator, double t)
 {
     if (estimator.solver_flag != Estimator::SolverFlag::NON_LINEAR)
         return;
-    //printf("position: %f, %f, %f\r", estimator.Ps[WINDOW_SIZE].x(), estimator.Ps[WINDOW_SIZE].y(), estimator.Ps[WINDOW_SIZE].z());
-    ROS_DEBUG_STREAM("position: " << estimator.Ps[WINDOW_SIZE].transpose());
-    ROS_DEBUG_STREAM("orientation: " << estimator.Vs[WINDOW_SIZE].transpose());
+    // 每 0.5 s 在终端打印一行位置与欧拉角估计结果 (VINS world 坐标系, 单位 m / deg)
+    ROS_INFO_STREAM_THROTTLE(0.5,
+                             "pose p(m): " << estimator.Ps[WINDOW_SIZE].transpose()
+                             << " rpy(deg): " << Utility::R2ypr(estimator.Rs[WINDOW_SIZE]).transpose());
     if (ESTIMATE_EXTRINSIC)
     {
+        // 在线标定结果每 2 s 打印到终端; 完整 4x4 矩阵同时写入 extrinsic_parameter.txt
+        ROS_INFO_STREAM_THROTTLE(2.0, "extrinsic cam0 tic(m): " << estimator.tic[0].transpose()
+                                 << " ric-ypr(deg): " << Utility::R2ypr(estimator.ric[0]).transpose());
+        if (NUM_OF_CAM == 2)
+            ROS_INFO_STREAM_THROTTLE(2.0, "extrinsic cam1 tic(m): " << estimator.tic[1].transpose()
+                                     << " ric-ypr(deg): " << Utility::R2ypr(estimator.ric[1]).transpose());
         cv::FileStorage fs(EX_CALIB_RESULT_PATH, cv::FileStorage::WRITE);
         for (int i = 0; i < NUM_OF_CAM; i++)
         {
@@ -117,8 +124,8 @@ void printStatistics(const Estimator &estimator, double t)
     sum_of_path += (estimator.Ps[WINDOW_SIZE] - last_path).norm();
     last_path = estimator.Ps[WINDOW_SIZE];
     ROS_DEBUG("sum of path %f", sum_of_path);
-    // if (ESTIMATE_TD)
-        // ROS_INFO("td %f", estimator.td);
+    if (ESTIMATE_TD)
+        ROS_INFO_STREAM_THROTTLE(2.0, "td(s): " << estimator.td);
 }
 
 void pubOdometry(const Estimator &estimator, const std_msgs::Header &header)
