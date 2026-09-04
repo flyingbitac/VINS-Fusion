@@ -101,6 +101,7 @@
         <arg name="pkg" value="vins" />
         <arg name="file" value="fast_drone_250.launch" />
         <arg name="node_name" value="vins" /> <!-- This is optional jBrgment -->
+        <arg name="output" value="screen" />
         <arg name="value" value="config_file:=$(arg config_file) max_cnt:=$(arg vins_feat_cnt) show_track:=$(arg vins_show_track) image_height:=$(arg vins_height) image_width:=$(arg vins_width) frontend_backend:=$(arg frontend_backend) rkgpu_timing:=$(arg rkgpu_timing) image_queue_limit:=$(arg image_queue_limit)"/>
     </include>
 </launch>
