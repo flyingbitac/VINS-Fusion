@@ -29,7 +29,7 @@
 
     <!-- stereo module manual exposure: auto exposure is always disabled, tune
          exposure (us) and gain here per unit/lighting -->
-    <arg name="exposure"              default="30000"/>
+    <arg name="exposure"              default="16000"/>
     <arg name="gain"                  default="16"/>
 
     <!-- px4 and imu frequency adjustment -->
