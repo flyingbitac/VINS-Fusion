@@ -27,6 +27,11 @@
     <arg name="hole_filling"          default="1"/>
     <arg name="temporal_smooth_alpha" default="0.8"/>
 
+    <!-- stereo module manual exposure: auto exposure is always disabled, tune
+         exposure (us) and gain here per unit/lighting -->
+    <arg name="exposure"              default="30000"/>
+    <arg name="gain"                  default="16"/>
+
     <!-- px4 and imu frequency adjustment -->
     <include file="$(find mavros)/launch/px4.launch"/>
     <node pkg="mavros" type="mavcmd" name="imu_freq_adjust_1" args="long 511 105 5000 0 0 0 0 0" launch-prefix="bash -c 'sleep 1; $0 $@' "/>
@@ -65,6 +70,13 @@
     <!-- toggle the emitter following https://github.com/realsenseai/realsense-ros/issues/1379#issuecomment-691453842 -->
     <node name="emitter_toggle" pkg="dynamic_reconfigure" type="dynparam" args="set_from_parameters camera/stereo_module">
         <param name="emitter_enabled" value="$(arg emitter_enabled)"/>
+    </node>
+
+    <!-- fix the stereo exposure: auto exposure off, exposure/gain from the launch file -->
+    <node name="configure_stereo_module" pkg="dynamic_reconfigure" type="dynparam" args="set_from_parameters camera/stereo_module">
+        <param name="enable_auto_exposure" type="bool" value="false"/>
+        <param name="exposure"             type="int"  value="$(arg exposure)"/>
+        <param name="gain"                 type="int"  value="$(arg gain)"/>
     </node>
 
     <!-- Definition and parameters of filters can be found at https://dev.intelrealsense.com/docs/post-processing-filters -->
