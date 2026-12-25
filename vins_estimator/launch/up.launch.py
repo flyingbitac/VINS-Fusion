@@ -7,6 +7,7 @@ from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
     ExecuteProcess,
+    GroupAction,
     IncludeLaunchDescription,
     OpaqueFunction,
     TimerAction,
@@ -32,6 +33,7 @@ def _launch_setup(context, *args, **kwargs):
     mavros_share = get_package_share_directory('mavros')
     realsense_share = get_package_share_directory('realsense2_camera')
 
+    vins_config_file = LaunchConfiguration('config_file').perform(context)
     width = LaunchConfiguration('width').perform(context)
     height = LaunchConfiguration('height').perform(context)
     fps = LaunchConfiguration('fps').perform(context)
@@ -103,37 +105,45 @@ def _launch_setup(context, *args, **kwargs):
         ],
     )
 
-    # 2. RealSense D435i via native ROS 2 rs_launch.py parameters
-    realsense_launch = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(os.path.join(realsense_share, 'launch', 'rs_launch.py')),
-        launch_arguments={
-            'camera_namespace': '',
-            'camera_name': 'camera',
-            'serial_no': "''",
-            'json_file_path': "''",
-            'config_file': rs_param_file,
-            'enable_depth': LaunchConfiguration('enable_depth'),
-            'enable_color': LaunchConfiguration('enable_color'),
-            'enable_infra1': 'true',
-            'enable_infra2': 'true',
-            'enable_gyro': LaunchConfiguration('enable_gyro'),
-            'enable_accel': LaunchConfiguration('enable_accel'),
-            'pointcloud.enable': LaunchConfiguration('enable_pointcloud'),
-            'enable_sync': LaunchConfiguration('enable_sync'),
-            'depth_module.depth_profile': profile,
-            'depth_module.infra_profile': profile,
-            'rgb_camera.color_profile': profile,
-            'depth_module.enable_auto_exposure': 'false',
-            'depth_module.exposure': str(exposure),
-            'depth_module.gain': str(gain),
-            'decimation_filter.enable': 'true',
-            'decimation_filter.filter_magnitude': str(decimation),
-            'disparity_filter.enable': 'true',
-            'spatial_filter.enable': 'true',
-            'temporal_filter.enable': 'true',
-            'hole_filling_filter.enable': 'true',
-            'tf_prefix': 'camera',
-        }.items(),
+    # 2. RealSense D435i via native ROS 2 rs_launch.py parameters (scoped so
+    # rs_launch.py's config_file argument cannot clobber VINS's config_file).
+    realsense_launch = GroupAction(
+        scoped=True,
+        actions=[
+            IncludeLaunchDescription(
+                PythonLaunchDescriptionSource(
+                    os.path.join(realsense_share, 'launch', 'rs_launch.py')
+                ),
+                launch_arguments={
+                    'camera_namespace': '',
+                    'camera_name': 'camera',
+                    'serial_no': "''",
+                    'json_file_path': "''",
+                    'config_file': rs_param_file,
+                    'enable_depth': LaunchConfiguration('enable_depth'),
+                    'enable_color': LaunchConfiguration('enable_color'),
+                    'enable_infra1': 'true',
+                    'enable_infra2': 'true',
+                    'enable_gyro': LaunchConfiguration('enable_gyro'),
+                    'enable_accel': LaunchConfiguration('enable_accel'),
+                    'pointcloud.enable': LaunchConfiguration('enable_pointcloud'),
+                    'enable_sync': LaunchConfiguration('enable_sync'),
+                    'depth_module.depth_profile': profile,
+                    'depth_module.infra_profile': profile,
+                    'rgb_camera.color_profile': profile,
+                    'depth_module.enable_auto_exposure': 'false',
+                    'depth_module.exposure': str(exposure),
+                    'depth_module.gain': str(gain),
+                    'decimation_filter.enable': 'true',
+                    'decimation_filter.filter_magnitude': str(decimation),
+                    'disparity_filter.enable': 'true',
+                    'spatial_filter.enable': 'true',
+                    'temporal_filter.enable': 'true',
+                    'hole_filling_filter.enable': 'true',
+                    'tf_prefix': 'camera',
+                }.items(),
+            )
+        ],
     )
 
     # 3. Delayed VINS-Fusion startup (replaces ROS 1 timed_roslaunch)
@@ -145,7 +155,7 @@ def _launch_setup(context, *args, **kwargs):
                     os.path.join(vins_share, 'launch', 'fast_drone_250.launch.py')
                 ),
                 launch_arguments={
-                    'config_file': LaunchConfiguration('config_file'),
+                    'config_file': vins_config_file,
                     'max_cnt': LaunchConfiguration('vins_feat_cnt'),
                     'show_track': LaunchConfiguration('vins_show_track'),
                     'image_height': LaunchConfiguration('vins_height'),

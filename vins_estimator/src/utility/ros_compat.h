@@ -19,7 +19,7 @@ inline rclcpp::Clock &vinsClock()
 inline builtin_interfaces::msg::Time toRosTime(double t)
 {
     builtin_interfaces::msg::Time stamp;
-    if (t < 0.0)
+    if (!std::isfinite(t) || t < 0.0)
     {
         t = 0.0;
     }
