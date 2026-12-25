@@ -166,7 +166,7 @@ map<int, vector<pair<int, Eigen::Matrix<double, 7, 1>>>> FeatureTracker::trackIm
         reduceVector(cur_pts, status);
         reduceVector(ids, status);
         reduceVector(track_cnt, status);
-        ROS_DEBUG("temporal optical flow costs: %fms", t_o.toc());
+        RCLCPP_DEBUG(vinsLogger(), "temporal optical flow costs: %fms", t_o.toc());
         //printf("track cnt %d\n", (int)ids.size());
     }
 
@@ -176,12 +176,12 @@ map<int, vector<pair<int, Eigen::Matrix<double, 7, 1>>>> FeatureTracker::trackIm
     if (1)
     {
         //rejectWithF();
-        ROS_DEBUG("set mask begins");
+        RCLCPP_DEBUG(vinsLogger(), "set mask begins");
         TicToc t_m;
         setMask();
-        ROS_DEBUG("set mask costs %fms", t_m.toc());
+        RCLCPP_DEBUG(vinsLogger(), "set mask costs %fms", t_m.toc());
 
-        ROS_DEBUG("detect feature begins");
+        RCLCPP_DEBUG(vinsLogger(), "detect feature begins");
         TicToc t_t;
         int n_max_cnt = MAX_CNT - static_cast<int>(cur_pts.size());
         if (n_max_cnt > 0)
@@ -202,12 +202,12 @@ map<int, vector<pair<int, Eigen::Matrix<double, 7, 1>>>> FeatureTracker::trackIm
                 {
                     if (!rkgpu_renderer_logged)
                     {
-                        ROS_INFO_STREAM("RK GPU GFTT enabled; renderer=" << rkgpu_gftt->renderer());
+                        RCLCPP_INFO_STREAM(vinsLogger(), "RK GPU GFTT enabled; renderer=" << rkgpu_gftt->renderer());
                         rkgpu_renderer_logged = true;
                     }
                     if (RKGPU_TIMING)
                     {
-                        ROS_INFO_STREAM_THROTTLE(5.0,
+                        RCLCPP_INFO_STREAM_THROTTLE(vinsLogger(), vinsClock(), 5000,
                             "RK GPU GFTT response=" << timing.response_ms
                             << " ms selection=" << timing.selection_ms
                             << " ms total=" << timing.total_ms
@@ -219,7 +219,7 @@ map<int, vector<pair<int, Eigen::Matrix<double, 7, 1>>>> FeatureTracker::trackIm
                 {
                     rkgpu_disabled = true;
                     ++rkgpu_fallback_count;
-                    ROS_WARN_STREAM("RK GPU GFTT unavailable; permanently falling back to CPU"
+                    RCLCPP_WARN_STREAM(vinsLogger(), "RK GPU GFTT unavailable; permanently falling back to CPU"
                                     << " (fallback_count=" << rkgpu_fallback_count << "): " << error);
                 }
             }
@@ -228,7 +228,7 @@ map<int, vector<pair<int, Eigen::Matrix<double, 7, 1>>>> FeatureTracker::trackIm
         }
         else
             n_pts.clear();
-        ROS_DEBUG("detect feature costs: %f ms", t_t.toc());
+        RCLCPP_DEBUG(vinsLogger(), "detect feature costs: %f ms", t_t.toc());
 
         for (auto &p : n_pts)
         {
@@ -352,7 +352,7 @@ void FeatureTracker::rejectWithF()
 {
     if (cur_pts.size() >= 8)
     {
-        ROS_DEBUG("FM ransac begins");
+        RCLCPP_DEBUG(vinsLogger(), "FM ransac begins");
         TicToc t_f;
         vector<cv::Point2f> un_cur_pts(cur_pts.size()), un_prev_pts(prev_pts.size());
         for (unsigned int i = 0; i < cur_pts.size(); i++)
@@ -377,8 +377,8 @@ void FeatureTracker::rejectWithF()
         reduceVector(cur_un_pts, status);
         reduceVector(ids, status);
         reduceVector(track_cnt, status);
-        ROS_DEBUG("FM ransac: %d -> %lu: %f", size_a, cur_pts.size(), 1.0 * cur_pts.size() / size_a);
-        ROS_DEBUG("FM ransac costs: %fms", t_f.toc());
+        RCLCPP_DEBUG(vinsLogger(), "FM ransac: %d -> %lu: %f", size_a, cur_pts.size(), 1.0 * cur_pts.size() / size_a);
+        RCLCPP_DEBUG(vinsLogger(), "FM ransac costs: %fms", t_f.toc());
     }
 }
 
@@ -386,7 +386,7 @@ void FeatureTracker::readIntrinsicParameter(const vector<string> &calib_file)
 {
     for (size_t i = 0; i < calib_file.size(); i++)
     {
-        ROS_INFO("reading paramerter of camera %s", calib_file[i].c_str());
+        RCLCPP_INFO(vinsLogger(), "reading paramerter of camera %s", calib_file[i].c_str());
         camodocal::CameraPtr camera = CameraFactory::instance()->generateCameraFromYamlFile(calib_file[i]);
         m_camera.push_back(camera);
     }

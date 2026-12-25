@@ -10,32 +10,43 @@
  *******************************************************/
 
 #include <stdio.h>
+#include <cassert>
 #include <queue>
 #include <map>
 #include <thread>
 #include <mutex>
 #include <cstdint>
 #include <atomic>
-#include <ros/ros.h>
-#include <cv_bridge/cv_bridge.h>
+#include <memory>
+#include <string>
+#include <vector>
+#include <rclcpp/rclcpp.hpp>
+#include <cv_bridge/cv_bridge.hpp>
 #include <opencv2/opencv.hpp>
+#include <std_msgs/msg/bool.hpp>
+#include <std_msgs/msg/header.hpp>
+#include <sensor_msgs/msg/imu.hpp>
+#include <sensor_msgs/msg/image.hpp>
+#include <sensor_msgs/msg/point_cloud.hpp>
+#include <sensor_msgs/image_encodings.hpp>
 #include "estimator/estimator.h"
 #include "estimator/parameters.h"
 #include "utility/visualization.h"
+#include "utility/ros_compat.h"
 
 Estimator estimator;
 
-queue<sensor_msgs::ImuConstPtr> imu_buf;
-queue<sensor_msgs::PointCloudConstPtr> feature_buf;
-queue<sensor_msgs::ImageConstPtr> img0_buf;
-queue<sensor_msgs::ImageConstPtr> img1_buf;
+queue<sensor_msgs::msg::Imu::ConstSharedPtr> imu_buf;
+queue<sensor_msgs::msg::PointCloud::ConstSharedPtr> feature_buf;
+queue<sensor_msgs::msg::Image::ConstSharedPtr> img0_buf;
+queue<sensor_msgs::msg::Image::ConstSharedPtr> img1_buf;
 std::mutex m_buf;
 size_t image_queue_limit = 30;
 uint64_t img0_drop_count = 0;
 uint64_t img1_drop_count = 0;
 std::atomic<bool> sync_running(true);
 
-void trim_image_queue(queue<sensor_msgs::ImageConstPtr> &buffer,
+void trim_image_queue(queue<sensor_msgs::msg::Image::ConstSharedPtr> &buffer,
                       uint64_t &drop_count,
                       const char *camera_name)
 {
@@ -48,21 +59,22 @@ void trim_image_queue(queue<sensor_msgs::ImageConstPtr> &buffer,
     }
     if (dropped)
     {
-        ROS_WARN_STREAM_THROTTLE(5.0, "VINS image backlog: dropped " << drop_count
-                                 << " old " << camera_name << " frames (queue limit "
-                                 << image_queue_limit << ")");
+        RCLCPP_WARN_STREAM_THROTTLE(vinsLogger(), vinsClock(), 5000,
+                                    "VINS image backlog: dropped " << drop_count
+                                    << " old " << camera_name << " frames (queue limit "
+                                    << image_queue_limit << ")");
     }
 }
 
 
-void img0_callback(const sensor_msgs::ImageConstPtr &img_msg)
+void img0_callback(const sensor_msgs::msg::Image::ConstSharedPtr img_msg)
 {
     std::lock_guard<std::mutex> lock(m_buf);
     img0_buf.push(img_msg);
     trim_image_queue(img0_buf, img0_drop_count, "camera 0");
 }
 
-void img1_callback(const sensor_msgs::ImageConstPtr &img_msg)
+void img1_callback(const sensor_msgs::msg::Image::ConstSharedPtr img_msg)
 {
     std::lock_guard<std::mutex> lock(m_buf);
     img1_buf.push(img_msg);
@@ -70,12 +82,12 @@ void img1_callback(const sensor_msgs::ImageConstPtr &img_msg)
 }
 
 
-cv::Mat getImageFromMsg(const sensor_msgs::ImageConstPtr &img_msg)
+cv::Mat getImageFromMsg(const sensor_msgs::msg::Image::ConstSharedPtr &img_msg)
 {
     cv_bridge::CvImageConstPtr ptr;
     if (img_msg->encoding == "8UC1")
     {
-        sensor_msgs::Image img;
+        sensor_msgs::msg::Image img;
         img.header = img_msg->header;
         img.height = img_msg->height;
         img.width = img_msg->width;
@@ -95,59 +107,58 @@ cv::Mat getImageFromMsg(const sensor_msgs::ImageConstPtr &img_msg)
 // extract images with same timestamp from two topics
 void sync_process()
 {
-    while(sync_running.load())
+    while (sync_running.load())
     {
-        if(STEREO)
+        if (STEREO)
         {
             cv::Mat image0, image1;
-            std_msgs::Header header;
+            std_msgs::msg::Header header;
             double time = 0;
             m_buf.lock();
             if (!img0_buf.empty() && !img1_buf.empty())
             {
-                double time0 = img0_buf.front()->header.stamp.toSec();
-                double time1 = img1_buf.front()->header.stamp.toSec();
+                double time0 = fromRosTime(img0_buf.front()->header.stamp);
+                double time1 = fromRosTime(img1_buf.front()->header.stamp);
                 // 0.003s sync tolerance
-                if(time0 < time1 - 0.003)
+                if (time0 < time1 - 0.003)
                 {
                     img0_buf.pop();
                     printf("throw img0\n");
                 }
-                else if(time0 > time1 + 0.003)
+                else if (time0 > time1 + 0.003)
                 {
                     img1_buf.pop();
                     printf("throw img1\n");
                 }
                 else
                 {
-                    time = img0_buf.front()->header.stamp.toSec();
+                    time = fromRosTime(img0_buf.front()->header.stamp);
                     header = img0_buf.front()->header;
                     image0 = getImageFromMsg(img0_buf.front());
                     img0_buf.pop();
                     image1 = getImageFromMsg(img1_buf.front());
                     img1_buf.pop();
-                    //printf("find img0 and img1\n");
                 }
             }
             m_buf.unlock();
-            if(!image0.empty())
+            if (!image0.empty())
                 estimator.inputImage(time, image0, image1);
         }
         else
         {
             cv::Mat image;
-            std_msgs::Header header;
+            std_msgs::msg::Header header;
             double time = 0;
             m_buf.lock();
-            if(!img0_buf.empty())
+            if (!img0_buf.empty())
             {
-                time = img0_buf.front()->header.stamp.toSec();
+                time = fromRosTime(img0_buf.front()->header.stamp);
                 header = img0_buf.front()->header;
                 image = getImageFromMsg(img0_buf.front());
                 img0_buf.pop();
             }
             m_buf.unlock();
-            if(!image.empty())
+            if (!image.empty())
                 estimator.inputImage(time, image);
         }
 
@@ -158,9 +169,9 @@ void sync_process()
 }
 
 
-void imu_callback(const sensor_msgs::ImuConstPtr &imu_msg)
+void imu_callback(const sensor_msgs::msg::Imu::ConstSharedPtr imu_msg)
 {
-    double t = imu_msg->header.stamp.toSec();
+    double t = fromRosTime(imu_msg->header.stamp);
     double dx = imu_msg->linear_acceleration.x;
     double dy = imu_msg->linear_acceleration.y;
     double dz = imu_msg->linear_acceleration.z;
@@ -174,7 +185,7 @@ void imu_callback(const sensor_msgs::ImuConstPtr &imu_msg)
 }
 
 
-void feature_callback(const sensor_msgs::PointCloudConstPtr &feature_msg)
+void feature_callback(const sensor_msgs::msg::PointCloud::ConstSharedPtr feature_msg)
 {
     map<int, vector<pair<int, Eigen::Matrix<double, 7, 1>>>> featureFrame;
     for (unsigned int i = 0; i < feature_msg->points.size(); i++)
@@ -188,60 +199,55 @@ void feature_callback(const sensor_msgs::PointCloudConstPtr &feature_msg)
         double p_v = feature_msg->channels[3].values[i];
         double velocity_x = feature_msg->channels[4].values[i];
         double velocity_y = feature_msg->channels[5].values[i];
-        if(feature_msg->channels.size() > 5)
+        if (feature_msg->channels.size() > 5)
         {
             double gx = feature_msg->channels[6].values[i];
             double gy = feature_msg->channels[7].values[i];
             double gz = feature_msg->channels[8].values[i];
             pts_gt[feature_id] = Eigen::Vector3d(gx, gy, gz);
-            //printf("receive pts gt %d %f %f %f\n", feature_id, gx, gy, gz);
         }
-        ROS_ASSERT(z == 1);
+        assert(z == 1);
         Eigen::Matrix<double, 7, 1> xyz_uv_velocity;
         xyz_uv_velocity << x, y, z, p_u, p_v, velocity_x, velocity_y;
-        featureFrame[feature_id].emplace_back(camera_id,  xyz_uv_velocity);
+        featureFrame[feature_id].emplace_back(camera_id, xyz_uv_velocity);
     }
-    double t = feature_msg->header.stamp.toSec();
+    double t = fromRosTime(feature_msg->header.stamp);
     estimator.inputFeature(t, featureFrame);
     return;
 }
 
-void restart_callback(const std_msgs::BoolConstPtr &restart_msg)
+void restart_callback(const std_msgs::msg::Bool::ConstSharedPtr restart_msg)
 {
     if (restart_msg->data == true)
     {
-        ROS_WARN("restart the estimator!");
+        RCLCPP_WARN(vinsLogger(), "restart the estimator!");
         estimator.clearState();
         estimator.setParameter();
     }
     return;
 }
 
-void imu_switch_callback(const std_msgs::BoolConstPtr &switch_msg)
+void imu_switch_callback(const std_msgs::msg::Bool::ConstSharedPtr switch_msg)
 {
     if (switch_msg->data == true)
     {
-        //ROS_WARN("use IMU!");
         estimator.changeSensorType(1, STEREO);
     }
     else
     {
-        //ROS_WARN("disable IMU!");
         estimator.changeSensorType(0, STEREO);
     }
     return;
 }
 
-void cam_switch_callback(const std_msgs::BoolConstPtr &switch_msg)
+void cam_switch_callback(const std_msgs::msg::Bool::ConstSharedPtr switch_msg)
 {
     if (switch_msg->data == true)
     {
-        //ROS_WARN("use stereo!");
         estimator.changeSensorType(USE_IMU, 1);
     }
     else
     {
-        //ROS_WARN("use mono camera (left)!");
         estimator.changeSensorType(USE_IMU, 0);
     }
     return;
@@ -249,60 +255,82 @@ void cam_switch_callback(const std_msgs::BoolConstPtr &switch_msg)
 
 int main(int argc, char **argv)
 {
-    ros::init(argc, argv, "vins_estimator");
-    ros::NodeHandle n("~");
-    ros::console::set_logger_level(ROSCONSOLE_DEFAULT_NAME, ros::console::levels::Info);
+    rclcpp::init(argc, argv);
+    auto non_ros_args = rclcpp::remove_ros_arguments(argc, argv);
+    auto node = std::make_shared<rclcpp::Node>("vins_fusion");
 
-    if(argc != 2)
+    std::string config_file;
+    if (non_ros_args.size() >= 2)
     {
-        printf("please intput: rosrun vins vins_node [config file] \n"
-               "for example: rosrun vins vins_node "
-               "~/catkin_ws/src/VINS-Fusion/config/euroc/euroc_stereo_imu_config.yaml \n");
+        config_file = non_ros_args[1];
+    }
+    else
+    {
+        config_file = node->declare_parameter<std::string>("config_file", "");
+    }
+
+    if (config_file.empty())
+    {
+        printf("please input: ros2 run vins vins_node [config file] \n"
+               "for example: ros2 run vins vins_node "
+               "/path/to/VINS-Fusion/config/fast_drone_250.yaml \n");
+        rclcpp::shutdown();
         return 1;
     }
 
-    string config_file = argv[1];
-    printf("config_file: %s\n", argv[1]);
+    printf("config_file: %s\n", config_file.c_str());
 
-    readParameters(config_file);
-    int configured_image_queue_limit = static_cast<int>(image_queue_limit);
-    n.param("image_queue_limit", configured_image_queue_limit, configured_image_queue_limit);
+    readParameters(config_file, node);
+    int configured_image_queue_limit = node->declare_parameter<int>(
+        "image_queue_limit", static_cast<int>(image_queue_limit));
     if (configured_image_queue_limit < 1)
     {
-        ROS_WARN("image_queue_limit must be positive; using 1");
+        RCLCPP_WARN(vinsLogger(), "image_queue_limit must be positive; using 1");
         configured_image_queue_limit = 1;
     }
     image_queue_limit = static_cast<size_t>(configured_image_queue_limit);
     estimator.setParameter();
 
 #ifdef EIGEN_DONT_PARALLELIZE
-    ROS_DEBUG("EIGEN_DONT_PARALLELIZE");
+    RCLCPP_DEBUG(vinsLogger(), "EIGEN_DONT_PARALLELIZE");
 #endif
 
-    ROS_WARN("waiting for image and imu...");
+    RCLCPP_WARN(vinsLogger(), "waiting for image and imu...");
 
-    registerPub(n);
+    registerPub(node);
 
-    ros::Subscriber sub_imu;
-    if(USE_IMU)
+    const auto imu_qos = rclcpp::SensorDataQoS().keep_last(2000);
+    const auto img_qos = rclcpp::SensorDataQoS().keep_last(100);
+
+    rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr sub_imu;
+    if (USE_IMU)
     {
-        sub_imu = n.subscribe(IMU_TOPIC, 2000, imu_callback, ros::TransportHints().tcpNoDelay());
+        sub_imu = node->create_subscription<sensor_msgs::msg::Imu>(IMU_TOPIC, imu_qos, imu_callback);
     }
-    ros::Subscriber sub_feature = n.subscribe("/feature_tracker/feature", 2000, feature_callback);
-    ros::Subscriber sub_img0 = n.subscribe(IMAGE0_TOPIC, 100, img0_callback);
-    ros::Subscriber sub_img1;
-    if(STEREO)
+    auto sub_feature = node->create_subscription<sensor_msgs::msg::PointCloud>(
+        "/feature_tracker/feature", rclcpp::QoS(2000), feature_callback);
+    auto sub_img0 = node->create_subscription<sensor_msgs::msg::Image>(
+        IMAGE0_TOPIC, img_qos, img0_callback);
+    rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr sub_img1;
+    if (STEREO)
     {
-        sub_img1 = n.subscribe(IMAGE1_TOPIC, 100, img1_callback);
+        sub_img1 = node->create_subscription<sensor_msgs::msg::Image>(
+            IMAGE1_TOPIC, img_qos, img1_callback);
     }
-    ros::Subscriber sub_restart = n.subscribe("/vins_restart", 100, restart_callback);
-    ros::Subscriber sub_imu_switch = n.subscribe("/vins_imu_switch", 100, imu_switch_callback);
-    ros::Subscriber sub_cam_switch = n.subscribe("/vins_cam_switch", 100, cam_switch_callback);
+    auto sub_restart = node->create_subscription<std_msgs::msg::Bool>(
+        "/vins_restart", rclcpp::QoS(100), restart_callback);
+    auto sub_imu_switch = node->create_subscription<std_msgs::msg::Bool>(
+        "/vins_imu_switch", rclcpp::QoS(100), imu_switch_callback);
+    auto sub_cam_switch = node->create_subscription<std_msgs::msg::Bool>(
+        "/vins_cam_switch", rclcpp::QoS(100), cam_switch_callback);
 
     std::thread sync_thread{sync_process};
-    ros::spin();
+    rclcpp::spin(node);
     sync_running.store(false);
     sync_thread.join();
+    estimator.stopProcessThread();
+    unregisterPub();
+    rclcpp::shutdown();
 
     return 0;
 }

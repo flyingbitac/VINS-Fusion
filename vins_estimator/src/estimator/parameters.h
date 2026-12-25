@@ -9,10 +9,11 @@
 
 #pragma once
 
-#include <ros/ros.h>
+#include <rclcpp/rclcpp.hpp>
 #include <vector>
 #include <eigen3/Eigen/Dense>
 #include "../utility/utility.h"
+#include "../utility/ros_compat.h"
 #include <opencv2/opencv.hpp>
 #include <opencv2/core/eigen.hpp>
 #include <fstream>
@@ -66,7 +67,7 @@ extern int FLOW_BACK;
 extern std::string FRONTEND_BACKEND;
 extern bool RKGPU_TIMING;
 
-void readParameters(std::string config_file);
+void readParameters(std::string config_file, const rclcpp::Node::SharedPtr &node);
 
 enum SIZE_PARAMETERIZATION
 {

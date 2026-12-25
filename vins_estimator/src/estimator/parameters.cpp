@@ -9,6 +9,9 @@
 
 #include "parameters.h"
 
+#include <cassert>
+#include <cstdlib>
+
 double INIT_DEPTH;
 double MIN_PARALLAX;
 double ACC_N, ACC_W;
@@ -48,64 +51,66 @@ int FLOW_BACK;
 std::string FRONTEND_BACKEND = "auto";
 bool RKGPU_TIMING = false;
 
-
+namespace
+{
 template <typename T>
-T readParam(ros::NodeHandle &n, std::string name)
+T declareOrGetParam(const rclcpp::Node::SharedPtr &node, const std::string &name, const T &default_value)
 {
-    T ans;
-    if (n.getParam(name, ans))
+    if (!node->has_parameter(name))
     {
-        ROS_INFO_STREAM("Loaded " << name << ": " << ans);
+        return node->declare_parameter<T>(name, default_value);
     }
-    else
-    {
-        ROS_ERROR_STREAM("Failed to load " << name);
-        n.shutdown();
-    }
-    return ans;
+    T val = default_value;
+    node->get_parameter(name, val);
+    return val;
 }
+}  // namespace
 
-void readParameters(std::string config_file)
+void readParameters(std::string config_file, const rclcpp::Node::SharedPtr &node)
 {
-    FILE *fh = fopen(config_file.c_str(),"r");
-    if(fh == NULL){
-        ROS_WARN("config_file dosen't exist; wrong config_file path");
-        ROS_BREAK();
-        return;          
+    FILE *fh = fopen(config_file.c_str(), "r");
+    if (fh == NULL)
+    {
+        RCLCPP_WARN(vinsLogger(), "config_file dosen't exist; wrong config_file path");
+        std::abort();
+        return;
     }
     fclose(fh);
 
     cv::FileStorage fsSettings(config_file, cv::FileStorage::READ);
-    if(!fsSettings.isOpened())
+    if (!fsSettings.isOpened())
     {
         std::cerr << "ERROR: Wrong path to settings" << std::endl;
     }
 
     fsSettings["image0_topic"] >> IMAGE0_TOPIC;
     fsSettings["image1_topic"] >> IMAGE1_TOPIC;
-    ros::param::get("~max_cnt", MAX_CNT);
-    // MAX_CNT = fsSettings["max_cnt"];
+
+    const int default_max_cnt = fsSettings["max_cnt"].empty() ? 150 : static_cast<int>(fsSettings["max_cnt"]);
+    MAX_CNT = declareOrGetParam<int>(node, "max_cnt", default_max_cnt);
+
     MIN_DIST = fsSettings["min_dist"];
     F_THRESHOLD = fsSettings["F_threshold"];
-    ros::param::get("~show_track", SHOW_TRACK);
-    // SHOW_TRACK = fsSettings["show_track"];
+
+    const int default_show_track = fsSettings["show_track"].empty() ? 1 : static_cast<int>(fsSettings["show_track"]);
+    SHOW_TRACK = declareOrGetParam<int>(node, "show_track", default_show_track);
     FLOW_BACK = fsSettings["flow_back"];
 
-    ros::param::param<std::string>("~frontend_backend", FRONTEND_BACKEND, "auto");
-    ros::param::param<bool>("~rkgpu_timing", RKGPU_TIMING, false);
+    FRONTEND_BACKEND = declareOrGetParam<std::string>(node, "frontend_backend", "auto");
+    RKGPU_TIMING = declareOrGetParam<bool>(node, "rkgpu_timing", false);
     if (FRONTEND_BACKEND != "auto" && FRONTEND_BACKEND != "rkgpu" && FRONTEND_BACKEND != "cpu")
     {
-        ROS_WARN_STREAM("Unknown frontend_backend='" << FRONTEND_BACKEND << "'; using cpu");
+        RCLCPP_WARN_STREAM(vinsLogger(), "Unknown frontend_backend='" << FRONTEND_BACKEND << "'; using cpu");
         FRONTEND_BACKEND = "cpu";
     }
-    ROS_INFO_STREAM("Feature detector backend: " << FRONTEND_BACKEND
-                    << ", rkgpu_timing=" << (RKGPU_TIMING ? "true" : "false"));
+    RCLCPP_INFO_STREAM(vinsLogger(), "Feature detector backend: " << FRONTEND_BACKEND
+                       << ", rkgpu_timing=" << (RKGPU_TIMING ? "true" : "false"));
 
     MULTIPLE_THREAD = fsSettings["multiple_thread"];
 
     USE_IMU = fsSettings["imu"];
     printf("USE_IMU: %d\n", USE_IMU);
-    if(USE_IMU)
+    if (USE_IMU)
     {
         fsSettings["imu_topic"] >> IMU_TOPIC;
         printf("IMU_TOPIC: %s\n", IMU_TOPIC.c_str());
@@ -133,20 +138,20 @@ void readParameters(std::string config_file)
     ESTIMATE_EXTRINSIC = fsSettings["estimate_extrinsic"];
     if (ESTIMATE_EXTRINSIC == 2)
     {
-        ROS_WARN("have no prior about extrinsic param, calibrate extrinsic param");
+        RCLCPP_WARN(vinsLogger(), "have no prior about extrinsic param, calibrate extrinsic param");
         RIC.push_back(Eigen::Matrix3d::Identity());
         TIC.push_back(Eigen::Vector3d::Zero());
         EX_CALIB_RESULT_PATH = OUTPUT_FOLDER + "/extrinsic_parameter.txt";
     }
-    else 
+    else
     {
-        if ( ESTIMATE_EXTRINSIC == 1)
+        if (ESTIMATE_EXTRINSIC == 1)
         {
-            ROS_WARN(" Optimize extrinsic param around initial guess!");
+            RCLCPP_WARN(vinsLogger(), " Optimize extrinsic param around initial guess!");
             EX_CALIB_RESULT_PATH = OUTPUT_FOLDER + "/extrinsic_parameter.txt";
         }
         if (ESTIMATE_EXTRINSIC == 0)
-            ROS_WARN(" fix extrinsic param ");
+            RCLCPP_WARN(vinsLogger(), " fix extrinsic param ");
 
         cv::Mat cv_T;
         fsSettings["body_T_cam0"] >> cv_T;
@@ -154,35 +159,33 @@ void readParameters(std::string config_file)
         cv::cv2eigen(cv_T, T);
         RIC.push_back(T.block<3, 3>(0, 0));
         TIC.push_back(T.block<3, 1>(0, 3));
-    } 
-    
+    }
+
     NUM_OF_CAM = fsSettings["num_of_cam"];
     printf("camera number %d\n", NUM_OF_CAM);
 
-    if(NUM_OF_CAM != 1 && NUM_OF_CAM != 2)
+    if (NUM_OF_CAM != 1 && NUM_OF_CAM != 2)
     {
         printf("num_of_cam should be 1 or 2\n");
         assert(0);
     }
 
-
     int pn = config_file.find_last_of('/');
     std::string configPath = config_file.substr(0, pn);
-    
+
     std::string cam0Calib;
     fsSettings["cam0_calib"] >> cam0Calib;
     std::string cam0Path = configPath + "/" + cam0Calib;
     CAM_NAMES.push_back(cam0Path);
 
-    if(NUM_OF_CAM == 2)
+    if (NUM_OF_CAM == 2)
     {
         STEREO = 1;
         std::string cam1Calib;
         fsSettings["cam1_calib"] >> cam1Calib;
-        std::string cam1Path = configPath + "/" + cam1Calib; 
-        //printf("%s cam1 path\n", cam1Path.c_str() );
+        std::string cam1Path = configPath + "/" + cam1Calib;
         CAM_NAMES.push_back(cam1Path);
-        
+
         cv::Mat cv_T;
         fsSettings["body_T_cam1"] >> cv_T;
         Eigen::Matrix4d T;
@@ -198,17 +201,17 @@ void readParameters(std::string config_file)
     TD = fsSettings["td"];
     ESTIMATE_TD = fsSettings["estimate_td"];
     if (ESTIMATE_TD)
-        ROS_INFO_STREAM("Unsynchronized sensors, online estimate time offset, initial td: " << TD);
+        RCLCPP_INFO_STREAM(vinsLogger(), "Unsynchronized sensors, online estimate time offset, initial td: " << TD);
     else
-        ROS_INFO_STREAM("Synchronized sensors, fix time offset: " << TD);
+        RCLCPP_INFO_STREAM(vinsLogger(), "Synchronized sensors, fix time offset: " << TD);
 
-    ros::param::get("~image_height", ROW);
-    ros::param::get("~image_width", COL);
-    // ROW = fsSettings["image_height"];
-    // COL = fsSettings["image_width"];
-    ROS_INFO("ROW: %d COL: %d ", ROW, COL);
+    const int default_row = fsSettings["image_height"].empty() ? 480 : static_cast<int>(fsSettings["image_height"]);
+    const int default_col = fsSettings["image_width"].empty() ? 640 : static_cast<int>(fsSettings["image_width"]);
+    ROW = declareOrGetParam<int>(node, "image_height", default_row);
+    COL = declareOrGetParam<int>(node, "image_width", default_col);
+    RCLCPP_INFO(vinsLogger(), "ROW: %d COL: %d ", ROW, COL);
 
-    if(!USE_IMU)
+    if (!USE_IMU)
     {
         ESTIMATE_EXTRINSIC = 0;
         ESTIMATE_TD = 0;
