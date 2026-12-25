@@ -63,7 +63,10 @@ def _launch_setup(context, *args, **kwargs):
         'depth_module.gain': gain,
         'decimation_filter.enable': True,
         'decimation_filter.filter_magnitude': decimation,
-        'disparity_filter.enable': True,
+        # Disabled in ROS 2 Jazzy realsense2_camera (v4.59.2): enabling disparity_filter
+        # applies Depth-to-Disparity without a matching Disparity-to-Depth transform,
+        # emitting unsupported DISPARITY32 frames and dropping all depth output.
+        'disparity_filter.enable': False,
         'spatial_filter.enable': True,
         'spatial_filter.filter_magnitude': 2,
         'spatial_filter.filter_smooth_delta': 20,
@@ -84,8 +87,14 @@ def _launch_setup(context, *args, **kwargs):
     atexit.register(_cleanup_temp_file, rs_param_file)
 
     # 1. PX4 MAVROS + delayed IMU rate commands (MAV_CMD_SET_MESSAGE_INTERVAL = 511)
+    # Jazzy mavros/launch/px4.launch defaults namespace="", so pass "mavros" explicitly
+    # to publish /mavros/imu/data_raw, /mavros/state, /mavros/local_position/odom, etc.
     mavros_launch = IncludeLaunchDescription(
         AnyLaunchDescriptionSource(os.path.join(mavros_share, 'launch', 'px4.launch')),
+        launch_arguments={
+            'fcu_url': LaunchConfiguration('fcu_url'),
+            'namespace': 'mavros',
+        }.items(),
     )
 
     imu_freq_adjust_1 = TimerAction(
@@ -93,7 +102,8 @@ def _launch_setup(context, *args, **kwargs):
         actions=[
             ExecuteProcess(
                 cmd=[
-                    'ros2', 'run', 'mavros', 'mav', 'cmd', 'long',
+                    'ros2', 'run', 'mavros', 'mav', '--mavros-ns', '/mavros',
+                    'cmd', 'long',
                     '511', '105', '5000', '0', '0', '0', '0', '0',
                 ],
                 output='screen',
@@ -106,7 +116,8 @@ def _launch_setup(context, *args, **kwargs):
         actions=[
             ExecuteProcess(
                 cmd=[
-                    'ros2', 'run', 'mavros', 'mav', 'cmd', 'long',
+                    'ros2', 'run', 'mavros', 'mav', '--mavros-ns', '/mavros',
+                    'cmd', 'long',
                     '511', '31', '5000', '0', '0', '0', '0', '0',
                 ],
                 output='screen',
@@ -145,7 +156,7 @@ def _launch_setup(context, *args, **kwargs):
                     'depth_module.gain': str(gain),
                     'decimation_filter.enable': 'true',
                     'decimation_filter.filter_magnitude': str(decimation),
-                    'disparity_filter.enable': 'true',
+                    'disparity_filter.enable': 'false',
                     'spatial_filter.enable': 'true',
                     'temporal_filter.enable': 'true',
                     'hole_filling_filter.enable': 'true',
@@ -191,6 +202,7 @@ def generate_launch_description():
     default_config = os.path.join(vins_share, 'config', 'fast_drone_250.yaml')
 
     return LaunchDescription([
+        DeclareLaunchArgument('fcu_url', default_value='/dev/ttyS6:921600'),
         DeclareLaunchArgument('vins_feat_cnt', default_value='150'),
         DeclareLaunchArgument('vins_show_track', default_value='0'),
         DeclareLaunchArgument('vins_width', default_value='640'),
