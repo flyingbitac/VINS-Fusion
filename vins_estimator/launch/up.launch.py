@@ -13,11 +13,9 @@ from launch.actions import (
     OpaqueFunction,
     TimerAction,
 )
-from launch.launch_description_sources import (
-    AnyLaunchDescriptionSource,
-    PythonLaunchDescriptionSource,
-)
+from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
 
 
 def _parse_bool_to_int(val: str) -> int:
@@ -38,10 +36,18 @@ def _cleanup_temp_file(path: str) -> None:
 
 def _launch_setup(context, *args, **kwargs):
     vins_share = get_package_share_directory('vins')
-    mavros_share = get_package_share_directory('mavros')
     realsense_share = get_package_share_directory('realsense2_camera')
 
     vins_config_file = LaunchConfiguration('config_file').perform(context)
+    fcu_dev = LaunchConfiguration('fcu_dev').perform(context)
+    fcu_baud = LaunchConfiguration('fcu_baud').perform(context)
+    fmu_ns = LaunchConfiguration('fmu_ns').perform(context)
+    use_uxrce_agent = _parse_bool_to_int(
+        LaunchConfiguration('use_uxrce_agent').perform(context)
+    )
+    imu_topic = LaunchConfiguration('imu_topic').perform(context)
+    odom_topic = LaunchConfiguration('odom_topic').perform(context)
+
     width = LaunchConfiguration('width').perform(context)
     height = LaunchConfiguration('height').perform(context)
     fps = LaunchConfiguration('fps').perform(context)
@@ -86,46 +92,41 @@ def _launch_setup(context, *args, **kwargs):
         yaml.safe_dump(extra_rs_params, f, sort_keys=True)
     atexit.register(_cleanup_temp_file, rs_param_file)
 
-    # 1. PX4 MAVROS + delayed IMU rate commands (MAV_CMD_SET_MESSAGE_INTERVAL = 511)
-    # Jazzy mavros/launch/px4.launch defaults namespace="", so pass "mavros" explicitly
-    # to publish /mavros/imu/data_raw, /mavros/state, /mavros/local_position/odom, etc.
-    mavros_launch = IncludeLaunchDescription(
-        AnyLaunchDescriptionSource(os.path.join(mavros_share, 'launch', 'px4.launch')),
-        launch_arguments={
-            'fcu_url': LaunchConfiguration('fcu_url'),
-            'namespace': 'mavros',
-        }.items(),
-    )
+    actions = []
 
-    imu_freq_adjust_1 = TimerAction(
-        period=1.0,
-        actions=[
+    # 1. PX4 native uXRCE-DDS serial agent + px4_sensor_bridge (/px4/imu/data + /px4/odometry)
+    if use_uxrce_agent:
+        actions.append(
             ExecuteProcess(
                 cmd=[
-                    'ros2', 'run', 'mavros', 'mav', '--mavros-ns', '/mavros',
-                    'cmd', 'long',
-                    '511', '105', '5000', '0', '0', '0', '0', '0',
+                    'MicroXRCEAgent',
+                    'serial',
+                    '--dev',
+                    fcu_dev,
+                    '-b',
+                    str(fcu_baud),
                 ],
                 output='screen',
             )
-        ],
+        )
+
+    actions.append(
+        Node(
+            package='basic_flight_control',
+            executable='px4_sensor_bridge',
+            name='px4_sensor_bridge',
+            output='screen',
+            parameters=[
+                {
+                    'fmu_ns': fmu_ns,
+                    'imu_topic': imu_topic,
+                    'odom_topic': odom_topic,
+                }
+            ],
+        )
     )
 
-    imu_freq_adjust_2 = TimerAction(
-        period=2.0,
-        actions=[
-            ExecuteProcess(
-                cmd=[
-                    'ros2', 'run', 'mavros', 'mav', '--mavros-ns', '/mavros',
-                    'cmd', 'long',
-                    '511', '31', '5000', '0', '0', '0', '0', '0',
-                ],
-                output='screen',
-            )
-        ],
-    )
-
-    # 2. RealSense D435i via native ROS 2 rs_launch.py parameters (scoped so
+    # 2. RealSense D455 via native ROS 2 rs_launch.py parameters (scoped so
     # rs_launch.py's config_file argument cannot clobber VINS's config_file).
     realsense_launch = GroupAction(
         scoped=True,
@@ -165,6 +166,7 @@ def _launch_setup(context, *args, **kwargs):
             )
         ],
     )
+    actions.append(realsense_launch)
 
     # 3. Delayed VINS-Fusion startup (replaces ROS 1 timed_roslaunch)
     vins_launch = TimerAction(
@@ -187,14 +189,9 @@ def _launch_setup(context, *args, **kwargs):
             )
         ],
     )
+    actions.append(vins_launch)
 
-    return [
-        mavros_launch,
-        imu_freq_adjust_1,
-        imu_freq_adjust_2,
-        realsense_launch,
-        vins_launch,
-    ]
+    return actions
 
 
 def generate_launch_description():
@@ -202,7 +199,14 @@ def generate_launch_description():
     default_config = os.path.join(vins_share, 'config', 'fast_drone_250.yaml')
 
     return LaunchDescription([
-        DeclareLaunchArgument('fcu_url', default_value='/dev/ttyS6:921600'),
+        DeclareLaunchArgument('fcu_dev', default_value='/dev/ttyS6'),
+        DeclareLaunchArgument('fcu_baud', default_value='921600'),
+        DeclareLaunchArgument(
+            'fmu_ns', default_value=os.environ.get('DIFFAERO_PX4_NS', '')
+        ),
+        DeclareLaunchArgument('use_uxrce_agent', default_value='true'),
+        DeclareLaunchArgument('imu_topic', default_value='/px4/imu/data'),
+        DeclareLaunchArgument('odom_topic', default_value='/px4/odometry'),
         DeclareLaunchArgument('vins_feat_cnt', default_value='150'),
         DeclareLaunchArgument('vins_show_track', default_value='0'),
         DeclareLaunchArgument('vins_width', default_value='640'),
