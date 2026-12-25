@@ -1,3 +1,4 @@
+import atexit
 import os
 import tempfile
 import yaml
@@ -26,6 +27,13 @@ def _parse_bool_to_int(val: str) -> int:
     if s in ('0', 'false', 'no', 'off'):
         return 0
     return int(s)
+
+
+def _cleanup_temp_file(path: str) -> None:
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
 
 
 def _launch_setup(context, *args, **kwargs):
@@ -73,6 +81,7 @@ def _launch_setup(context, *args, **kwargs):
     )
     with open(rs_param_file, 'w', encoding='utf-8') as f:
         yaml.safe_dump(extra_rs_params, f, sort_keys=True)
+    atexit.register(_cleanup_temp_file, rs_param_file)
 
     # 1. PX4 MAVROS + delayed IMU rate commands (MAV_CMD_SET_MESSAGE_INTERVAL = 511)
     mavros_launch = IncludeLaunchDescription(
