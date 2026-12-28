@@ -20,7 +20,6 @@ using namespace std;
 using namespace Eigen;
 
 #include "../utility/vins_log.h"
-#include "../utility/vins_log.h"
 
 #include "parameters.h"
 #include "../utility/tic_toc.h"

@@ -1,10 +1,10 @@
-# Runtime distribution
+# Runtime Distribution Scope
 
-This checkout is based on `be89b0aae84b05fe0f0532920370cd08a0570d2b`
-and is scoped to `roslaunch vins up.launch`.
+This ROS 2 Jazzy runtime distribution is scoped to onboard stereo-inertial localization (`ros2 launch vins up.launch.py` / `fast_drone_250.launch.py`).
 
-It retains the VINS estimator, its CPU/RK-GPU feature tracker, the runtime
-camera-model library, the two launch files, and the default Fast-Drone-250
-configuration/calibration files. Loop closure, global fusion, offline camera
-calibration, KITTI tools, benchmarks, Docker helpers, and their data assets are
-intentionally omitted.
+Retained components:
+- `camera_models`: runtime camera projection & distortion models.
+- `vins_estimator`: VINS stereo-inertial estimator, CPU/NEON & optional RK-GPU feature tracker, fast Schur-complement solver, unit tests (`test_l1_math`, `test_fast_gftt`, `test_fast_pyrlk`), and ROS 2 launch files.
+- `config/`: default Fast-Drone-250 stereo-IMU configs (`fast_drone_250.yaml`, `left.yaml`, `right.yaml`).
+
+Intentionally excluded: `loop_fusion`, `global_fusion`, offline camera calibration, KITTI dataset utilities, Docker helpers, and media assets.
