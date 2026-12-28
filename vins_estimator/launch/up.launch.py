@@ -15,7 +15,7 @@ from launch.actions import (
 )
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
-from launch_ros.actions import Node
+from launch_ros.actions import Node, SetRemap
 
 
 def _parse_bool_to_int(val: str) -> int:
@@ -85,12 +85,10 @@ def _launch_setup(context, *args, **kwargs):
         'hole_filling_filter.enable': True,
         'hole_filling_filter.holes_fill': hole_filling,
     }
-    rs_param_file = os.path.join(
-        tempfile.gettempdir(), f'vins_realsense_params_{os.getpid()}.yaml'
-    )
-    with open(rs_param_file, 'w', encoding='utf-8') as f:
-        yaml.safe_dump(extra_rs_params, f, sort_keys=True)
+    fd, rs_param_file = tempfile.mkstemp(prefix='vins_realsense_params_', suffix='.yaml')
     atexit.register(_cleanup_temp_file, rs_param_file)
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        yaml.safe_dump(extra_rs_params, f, sort_keys=True)
 
     actions = []
 
@@ -189,7 +187,10 @@ def _launch_setup(context, *args, **kwargs):
             )
         ],
     )
-    actions.append(vins_launch)
+    actions.append(GroupAction(actions=[
+        SetRemap(src='/px4/imu/data', dst=LaunchConfiguration('imu_topic')),
+        vins_launch,
+    ]))
 
     return actions
 
