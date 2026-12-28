@@ -9,15 +9,15 @@
 
 #pragma once
 
-#include <rclcpp/rclcpp.hpp>
 #include <vector>
 #include <eigen3/Eigen/Dense>
 #include "../utility/utility.h"
-#include "../utility/ros_compat.h"
+#include "../utility/vins_log.h"
 #include <opencv2/opencv.hpp>
 #include <opencv2/core/eigen.hpp>
 #include <fstream>
 #include <map>
+#include <string>
 
 using namespace std;
 
@@ -67,7 +67,17 @@ extern int FLOW_BACK;
 extern std::string FRONTEND_BACKEND;
 extern bool RKGPU_TIMING;
 
-void readParameters(std::string config_file, const rclcpp::Node::SharedPtr &node);
+struct ParameterOverrides
+{
+    int max_cnt = 150;
+    int show_track = 0;
+    int image_width = 640;
+    int image_height = 480;
+    std::string frontend_backend = "auto";
+    bool rkgpu_timing = false;
+};
+
+void readParameters(std::string config_file, const ParameterOverrides &overrides = ParameterOverrides());
 
 enum SIZE_PARAMETERIZATION
 {

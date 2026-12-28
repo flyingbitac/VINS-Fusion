@@ -19,7 +19,7 @@ using namespace std;
 #include <eigen3/Eigen/Dense>
 using namespace Eigen;
 
-#include <rclcpp/rclcpp.hpp>
+#include "../utility/vins_log.h"
 
 class MotionEstimator
 {

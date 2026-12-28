@@ -14,8 +14,7 @@
 #include <iostream>
 #include "../factor/imu_factor.h"
 #include "../utility/utility.h"
-#include <rclcpp/rclcpp.hpp>
-#include "../utility/ros_compat.h"
+#include "../utility/vins_log.h"
 #include <map>
 #include "../estimator/feature_manager.h"
 

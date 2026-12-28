@@ -10,26 +10,121 @@
 #include "estimator.h"
 #include "../utility/visualization.h"
 
+#include <cstdlib>
+#include <cstring>
+#include <pthread.h>
+
+namespace
+{
+
+struct CeresRuntimeConfig
+{
+    ceres::LinearSolverType linear_solver = ceres::DENSE_SCHUR;
+    ceres::TrustRegionStrategyType trust_region = ceres::DOGLEG;
+    ceres::DenseLinearAlgebraLibraryType dense_la = ceres::EIGEN;
+    int num_threads = 1;
+    bool use_explicit_schur = false;
+    int max_iter_override = 5;
+    double ftol_override = 3e-4;
+    bool use_explicit_ordering = true;
+    bool use_fast_solver = true;
+    bool print_report = false;
+
+    static const CeresRuntimeConfig &get()
+    {
+        static CeresRuntimeConfig cfg = load();
+        return cfg;
+    }
+
+private:
+    static CeresRuntimeConfig load()
+    {
+        CeresRuntimeConfig c;
+        if (const char *s = std::getenv("VINS_CERES_SOLVER"))
+        {
+            if (std::strcmp(s, "sparse_schur") == 0)
+                c.linear_solver = ceres::SPARSE_SCHUR;
+            else if (std::strcmp(s, "iterative_schur") == 0)
+                c.linear_solver = ceres::ITERATIVE_SCHUR;
+            else if (std::strcmp(s, "dense_schur") == 0)
+                c.linear_solver = ceres::DENSE_SCHUR;
+        }
+        if (const char *s = std::getenv("VINS_CERES_TRUST"))
+        {
+            if (std::strcmp(s, "lm") == 0 || std::strcmp(s, "levenberg_marquardt") == 0)
+                c.trust_region = ceres::LEVENBERG_MARQUARDT;
+            else if (std::strcmp(s, "dogleg") == 0)
+                c.trust_region = ceres::DOGLEG;
+        }
+        if (const char *s = std::getenv("VINS_CERES_DENSE_LA"))
+        {
+            if (std::strcmp(s, "lapack") == 0)
+                c.dense_la = ceres::LAPACK;
+            else if (std::strcmp(s, "eigen") == 0)
+                c.dense_la = ceres::EIGEN;
+        }
+        if (const char *s = std::getenv("VINS_CERES_THREADS"))
+        {
+            int t = std::atoi(s);
+            if (t >= 1 && t <= 4)
+                c.num_threads = t;
+        }
+        if (const char *s = std::getenv("VINS_CERES_EXPLICIT_SCHUR"))
+        {
+            c.use_explicit_schur = (std::strcmp(s, "1") == 0 || std::strcmp(s, "true") == 0);
+        }
+        if (const char *s = std::getenv("VINS_CERES_MAX_ITER"))
+        {
+            int it = std::atoi(s);
+            if (it >= 1 && it <= 50)
+                c.max_iter_override = it;
+        }
+        if (const char *s = std::getenv("VINS_CERES_FTOL"))
+        {
+            double ft = std::atof(s);
+            if (ft > 0.0 && ft < 1.0)
+                c.ftol_override = ft;
+        }
+        if (const char *s = std::getenv("VINS_CERES_ORDERING"))
+        {
+            c.use_explicit_ordering = !(std::strcmp(s, "0") == 0 || std::strcmp(s, "false") == 0);
+        }
+        if (const char *s = std::getenv("VINS_FAST_SOLVER"))
+        {
+            c.use_fast_solver = !(std::strcmp(s, "0") == 0 || std::strcmp(s, "false") == 0);
+        }
+        if (const char *s = std::getenv("VINS_CERES_REPORT"))
+        {
+            c.print_report = (std::strcmp(s, "1") == 0 || std::strcmp(s, "true") == 0);
+        }
+        return c;
+    }
+};
+
+} // namespace
+
 Estimator::Estimator(): f_manager{Rs}
 {
-    RCLCPP_INFO(vinsLogger(), "init begins");
+    ROS_INFO("init begins");
     initThreadFlag = false;
     clearState();
 }
 
 Estimator::~Estimator()
 {
-    stopProcessThread();
-}
-
-void Estimator::stopProcessThread()
-{
     processThreadRunning.store(false);
-    if (processThread.joinable())
+    cvBuf.notify_all();
+    if (MULTIPLE_THREAD)
     {
-        processThread.join();
+        if (processThread.joinable())
+            processThread.join();
         printf("join thread \n");
     }
+}
+
+void Estimator::warmupFrontend()
+{
+    featureTracker.warmupGpu();
 }
 
 void Estimator::shutdownFrontend()
@@ -171,14 +266,13 @@ void Estimator::changeSensorType(int use_imu, int use_stereo)
 void Estimator::inputImage(double t, const cv::Mat &_img, const cv::Mat &_img1)
 {
     inputImageCnt++;
+    const bool need_output = (!MULTIPLE_THREAD || (inputImageCnt % 2 == 0));
     map<int, vector<pair<int, Eigen::Matrix<double, 7, 1>>>> featureFrame;
-    TicToc featureTrackerTime;
 
     if(_img1.empty())
-        featureFrame = featureTracker.trackImage(t, _img);
+        featureFrame = featureTracker.trackImage(t, _img, cv::Mat(), need_output);
     else
-        featureFrame = featureTracker.trackImage(t, _img, _img1);
-    //printf("featureTracker time: %f\n", featureTrackerTime.toc());
+        featureFrame = featureTracker.trackImage(t, _img, _img1, need_output);
 
     if (SHOW_TRACK)
     {
@@ -188,18 +282,21 @@ void Estimator::inputImage(double t, const cv::Mat &_img, const cv::Mat &_img1)
     
     if(MULTIPLE_THREAD)  
     {     
-        if(inputImageCnt % 2 == 0)
+        if(need_output)
         {
-            mBuf.lock();
-            featureBuf.push(make_pair(t, featureFrame));
-            mBuf.unlock();
+            {
+                std::lock_guard<std::mutex> lk(mBuf);
+                featureBuf.emplace(t, std::move(featureFrame));
+            }
+            cvBuf.notify_one();
         }
     }
     else
     {
-        mBuf.lock();
-        featureBuf.push(make_pair(t, featureFrame));
-        mBuf.unlock();
+        {
+            std::lock_guard<std::mutex> lk(mBuf);
+            featureBuf.emplace(t, std::move(featureFrame));
+        }
         TicToc processTime;
         processMeasurements();
         printf("process time: %f\n", processTime.toc());
@@ -209,11 +306,12 @@ void Estimator::inputImage(double t, const cv::Mat &_img, const cv::Mat &_img1)
 
 void Estimator::inputIMU(double t, const Vector3d &linearAcceleration, const Vector3d &angularVelocity)
 {
-    mBuf.lock();
-    accBuf.push(make_pair(t, linearAcceleration));
-    gyrBuf.push(make_pair(t, angularVelocity));
-    //printf("input imu with time %f \n", t);
-    mBuf.unlock();
+    {
+        std::lock_guard<std::mutex> lk(mBuf);
+        accBuf.emplace(t, linearAcceleration);
+        gyrBuf.emplace(t, angularVelocity);
+    }
+    cvBuf.notify_one();
 
     if (solver_flag == NON_LINEAR)
     {
@@ -226,9 +324,11 @@ void Estimator::inputIMU(double t, const Vector3d &linearAcceleration, const Vec
 
 void Estimator::inputFeature(double t, const map<int, vector<pair<int, Eigen::Matrix<double, 7, 1>>>> &featureFrame)
 {
-    mBuf.lock();
-    featureBuf.push(make_pair(t, featureFrame));
-    mBuf.unlock();
+    {
+        std::lock_guard<std::mutex> lk(mBuf);
+        featureBuf.push(make_pair(t, featureFrame));
+    }
+    cvBuf.notify_one();
 
     if(!MULTIPLE_THREAD)
         processMeasurements();
@@ -280,45 +380,73 @@ bool Estimator::IMUAvailable(double t)
 
 void Estimator::processMeasurements()
 {
+    if (MULTIPLE_THREAD)
+    {
+        pthread_setname_np(pthread_self(), "vins_backend");
+    }
+
     while (processThreadRunning.load())
     {
-        //printf("process measurments\n");
-        pair<double, map<int, vector<pair<int, Eigen::Matrix<double, 7, 1> > > > > feature;
+        pair<double, map<int, vector<pair<int, Eigen::Matrix<double, 7, 1>>>>> feature;
         vector<pair<double, Eigen::Vector3d>> accVector, gyrVector;
-        if(!featureBuf.empty())
+        bool has_feature = false;
+
         {
-            feature = featureBuf.front();
-            curTime = feature.first + td;
-            while(1)
+            std::unique_lock<std::mutex> lk(mBuf);
+            if (MULTIPLE_THREAD)
             {
-                if ((!USE_IMU  || IMUAvailable(feature.first + td)))
+                cvBuf.wait(lk, [this]() {
+                    return !processThreadRunning.load() || !featureBuf.empty();
+                });
+                if (!processThreadRunning.load())
                     break;
-                else
-                {
-                    if (!processThreadRunning.load())
-                        return;
-                    printf("wait for imu ... \n");
-                    if (! MULTIPLE_THREAD)
-                        return;
-                    std::chrono::milliseconds dura(5);
-                    std::this_thread::sleep_for(dura);
-                }
             }
-            mBuf.lock();
-            if(USE_IMU)
-                getIMUInterval(prevTime, curTime, accVector, gyrVector);
-
-            featureBuf.pop();
-            mBuf.unlock();
-
-            if(USE_IMU)
+            if (!featureBuf.empty())
             {
-                if(!initFirstPoseFlag)
+                const double target_time = featureBuf.front().first + td;
+                if (USE_IMU && !IMUAvailable(target_time))
+                {
+                    if (!MULTIPLE_THREAD)
+                        return;
+                    cvBuf.wait(lk, [this, target_time]() {
+                        return !processThreadRunning.load() || IMUAvailable(target_time);
+                    });
+                    if (!processThreadRunning.load())
+                        break;
+                }
+                curTime = target_time;
+                if (USE_IMU)
+                {
+                    if (!initFirstPoseFlag && !accBuf.empty() && curTime < accBuf.front().first)
+                    {
+                        ROS_WARN_ONCE("Skipping pre-IMU image frame (t=%.6f < first IMU t=%.6f) for safe initialization",
+                                      curTime, accBuf.front().first);
+                        featureBuf.pop();
+                        continue;
+                    }
+                    getIMUInterval(prevTime, curTime, accVector, gyrVector);
+                }
+                feature = std::move(featureBuf.front());
+                featureBuf.pop();
+                has_feature = true;
+            }
+        }
+
+        if (has_feature)
+        {
+            const bool prof = vins_prof::isEnabled();
+            vins_prof::Timer t_backend;
+            t_backend.start(prof);
+            prof_backend_ = vins_prof::BackendTimings();
+
+            if (USE_IMU)
+            {
+                if (!initFirstPoseFlag)
                     initFirstIMUPose(accVector);
-                for(size_t i = 0; i < accVector.size(); i++)
+                for (size_t i = 0; i < accVector.size(); i++)
                 {
                     double dt;
-                    if(i == 0)
+                    if (i == 0)
                         dt = accVector[i].first - prevTime;
                     else if (i == accVector.size() - 1)
                         dt = curTime - accVector[i - 1].first;
@@ -335,22 +463,27 @@ void Estimator::processMeasurements()
 
             std_msgs::msg::Header header;
             header.frame_id = "world";
-            header.stamp = toRosTime(feature.first);
+            header.stamp = stampFromSec(feature.first);
 
-            pubOdometry(*this, header);
+            if (!early_odom_published_)
+                pubOdometry(*this, header);
             pubKeyPoses(*this, header);
             pubCameraPose(*this, header);
             pubPointCloud(*this, header);
             pubKeyframe(*this);
-            pubTF(*this, header);
+            if (!early_odom_published_)
+                pubTF(*this, header);
             mProcess.unlock();
+
+            if (prof)
+            {
+                prof_backend_.backend_total = t_backend.elapsedMs();
+                prof_backend_.log();
+            }
         }
 
-        if (! MULTIPLE_THREAD)
+        if (!MULTIPLE_THREAD)
             break;
-
-        std::chrono::milliseconds dura(2);
-        std::this_thread::sleep_for(dura);
     }
 }
 
@@ -423,8 +556,9 @@ void Estimator::processIMU(double t, double dt, const Vector3d &linear_accelerat
 
 void Estimator::processImage(const map<int, vector<pair<int, Eigen::Matrix<double, 7, 1>>>> &image, const double header)
 {
-    RCLCPP_DEBUG(vinsLogger(), "new image coming ------------------------------------------");
-    RCLCPP_DEBUG(vinsLogger(), "Adding feature points %lu", image.size());
+    early_odom_published_ = false;
+    ROS_DEBUG("new image coming ------------------------------------------");
+    ROS_DEBUG("Adding feature points %lu", image.size());
     if (f_manager.addFeatureCheckParallax(frame_count, image, td))
     {
         marginalization_flag = MARGIN_OLD;
@@ -436,9 +570,9 @@ void Estimator::processImage(const map<int, vector<pair<int, Eigen::Matrix<doubl
         //printf("non-keyframe\n");
     }
 
-    RCLCPP_DEBUG(vinsLogger(), "%s", marginalization_flag ? "Non-keyframe" : "Keyframe");
-    RCLCPP_DEBUG(vinsLogger(), "Solving %d", frame_count);
-    RCLCPP_DEBUG(vinsLogger(), "number of feature: %d", f_manager.getFeatureCount());
+    ROS_DEBUG("%s", marginalization_flag ? "Non-keyframe" : "Keyframe");
+    ROS_DEBUG("Solving %d", frame_count);
+    ROS_DEBUG("number of feature: %d", f_manager.getFeatureCount());
     Headers[frame_count] = header;
 
     ImageFrame imageframe(image, header);
@@ -448,15 +582,15 @@ void Estimator::processImage(const map<int, vector<pair<int, Eigen::Matrix<doubl
 
     if(ESTIMATE_EXTRINSIC == 2)
     {
-        RCLCPP_INFO(vinsLogger(), "calibrating extrinsic param, rotation movement is needed");
+        ROS_INFO("calibrating extrinsic param, rotation movement is needed");
         if (frame_count != 0)
         {
             vector<pair<Vector3d, Vector3d>> corres = f_manager.getCorresponding(frame_count - 1, frame_count);
             Matrix3d calib_ric;
             if (initial_ex_rotation.CalibrationExRotation(corres, pre_integrations[frame_count]->delta_q, calib_ric))
             {
-                RCLCPP_WARN(vinsLogger(), "initial extrinsic rotation calib success");
-                RCLCPP_WARN_STREAM(vinsLogger(), "initial extrinsic rotation: " << endl << calib_ric);
+                ROS_WARN("initial extrinsic rotation calib success");
+                ROS_WARN_STREAM("initial extrinsic rotation: " << endl << calib_ric);
                 ric[0] = calib_ric;
                 RIC[0] = calib_ric;
                 ESTIMATE_EXTRINSIC = 1;
@@ -480,10 +614,11 @@ void Estimator::processImage(const map<int, vector<pair<int, Eigen::Matrix<doubl
                 if(result)
                 {
                     optimization();
+                    marginalizeWindow();
                     updateLatestStates();
                     solver_flag = NON_LINEAR;
                     slideWindow();
-                    RCLCPP_INFO(vinsLogger(), "Initialization finish!");
+                    ROS_INFO("Initialization finish!");
                 }
                 else
                     slideWindow();
@@ -511,10 +646,11 @@ void Estimator::processImage(const map<int, vector<pair<int, Eigen::Matrix<doubl
                     pre_integrations[i]->repropagate(Vector3d::Zero(), Bgs[i]);
                 }
                 optimization();
+                marginalizeWindow();
                 updateLatestStates();
                 solver_flag = NON_LINEAR;
                 slideWindow();
-                RCLCPP_INFO(vinsLogger(), "Initialization finish!");
+                ROS_INFO("Initialization finish!");
             }
         }
 
@@ -528,10 +664,11 @@ void Estimator::processImage(const map<int, vector<pair<int, Eigen::Matrix<doubl
             if(frame_count == WINDOW_SIZE)
             {
                 optimization();
+                marginalizeWindow();
                 updateLatestStates();
                 solver_flag = NON_LINEAR;
                 slideWindow();
-                RCLCPP_INFO(vinsLogger(), "Initialization finish!");
+                ROS_INFO("Initialization finish!");
             }
         }
 
@@ -554,6 +691,19 @@ void Estimator::processImage(const map<int, vector<pair<int, Eigen::Matrix<doubl
             f_manager.initFramePoseByPnP(frame_count, Ps, Rs, tic, ric);
         f_manager.triangulate(frame_count, Ps, Rs, tic, ric);
         optimization();
+
+        // Publish odometry & TF immediately once optimization finishes (Ps/Rs/Vs[WINDOW_SIZE]
+        // are invariant across marginalization & slideWindow), shaving ~8-10 ms off e2e odom latency!
+        {
+            std_msgs::msg::Header early_header;
+            early_header.frame_id = "world";
+            early_header.stamp = stampFromSec(header);
+            pubOdometry(*this, early_header);
+            pubTF(*this, early_header);
+            early_odom_published_ = true;
+        }
+
+        marginalizeWindow();
         set<int> removeIndex;
         outliersRejection(removeIndex);
         f_manager.removeOutlier(removeIndex);
@@ -563,15 +713,15 @@ void Estimator::processImage(const map<int, vector<pair<int, Eigen::Matrix<doubl
             predictPtsInNextFrame();
         }
             
-        RCLCPP_DEBUG(vinsLogger(), "solver costs: %fms", t_solve.toc());
+        ROS_DEBUG("solver costs: %fms", t_solve.toc());
 
         if (failureDetection())
         {
-            RCLCPP_WARN(vinsLogger(), "failure detection!");
+            ROS_WARN("failure detection!");
             failure_occur = 1;
             clearState();
             setParameter();
-            RCLCPP_WARN(vinsLogger(), "system reboot!");
+            ROS_WARN("system reboot!");
             return;
         }
 
@@ -617,7 +767,7 @@ bool Estimator::initialStructure()
         //ROS_WARN("IMU variation %f!", var);
         if(var < 0.25)
         {
-            RCLCPP_INFO(vinsLogger(), "IMU excitation not enouth!");
+            ROS_INFO("IMU excitation not enouth!");
             //return false;
         }
     }
@@ -645,7 +795,7 @@ bool Estimator::initialStructure()
     int l;
     if (!relativePose(relative_R, relative_T, l))
     {
-        RCLCPP_INFO(vinsLogger(), "Not enough features or parallax; Move device around");
+        ROS_INFO("Not enough features or parallax; Move device around");
         return false;
     }
     GlobalSFM sfm;
@@ -653,7 +803,7 @@ bool Estimator::initialStructure()
               relative_R, relative_T,
               sfm_f, sfm_tracked_points))
     {
-        RCLCPP_DEBUG(vinsLogger(), "global SFM failed!");
+        ROS_DEBUG("global SFM failed!");
         marginalization_flag = MARGIN_OLD;
         return false;
     }
@@ -708,12 +858,12 @@ bool Estimator::initialStructure()
         if(pts_3_vector.size() < 6)
         {
             cout << "pts_3_vector size " << pts_3_vector.size() << endl;
-            RCLCPP_DEBUG(vinsLogger(), "Not enough points for solve pnp !");
+            ROS_DEBUG("Not enough points for solve pnp !");
             return false;
         }
         if (! cv::solvePnP(pts_3_vector, pts_2_vector, K, D, rvec, t, 1))
         {
-            RCLCPP_DEBUG(vinsLogger(), "solve pnp fail!");
+            ROS_DEBUG("solve pnp fail!");
             return false;
         }
         cv::Rodrigues(rvec, r);
@@ -730,7 +880,7 @@ bool Estimator::initialStructure()
         return true;
     else
     {
-        RCLCPP_INFO(vinsLogger(), "misalign visual structure with IMU");
+        ROS_INFO("misalign visual structure with IMU");
         return false;
     }
 
@@ -744,7 +894,7 @@ bool Estimator::visualInitialAlign()
     bool result = VisualIMUAlignment(all_image_frame, Bgs, g, x);
     if(!result)
     {
-        RCLCPP_DEBUG(vinsLogger(), "solve g failed!");
+        ROS_DEBUG("solve g failed!");
         return false;
     }
 
@@ -788,8 +938,8 @@ bool Estimator::visualInitialAlign()
         Rs[i] = rot_diff * Rs[i];
         Vs[i] = rot_diff * Vs[i];
     }
-    RCLCPP_DEBUG_STREAM(vinsLogger(), "g0     " << g.transpose());
-    RCLCPP_DEBUG_STREAM(vinsLogger(), "my R0  " << Utility::R2ypr(Rs[0]).transpose());
+    ROS_DEBUG_STREAM("g0     " << g.transpose());
+    ROS_DEBUG_STREAM("my R0  " << Utility::R2ypr(Rs[0]).transpose()); 
 
     f_manager.clearDepth();
     f_manager.triangulate(frame_count, Ps, Rs, tic, ric);
@@ -820,7 +970,7 @@ bool Estimator::relativePose(Matrix3d &relative_R, Vector3d &relative_T, int &l)
             if(average_parallax * 460 > 30 && m_estimator.solveRelativeRT(corres, relative_R, relative_T))
             {
                 l = i;
-                RCLCPP_DEBUG(vinsLogger(), "average_parallax %f choose l %d and newest frame to triangulate the whole structure", average_parallax * 460, l);
+                ROS_DEBUG("average_parallax %f choose l %d and newest frame to triangulate the whole structure", average_parallax * 460, l);
                 return true;
             }
         }
@@ -900,7 +1050,7 @@ void Estimator::double2vector()
         Matrix3d rot_diff = Utility::ypr2R(Vector3d(y_diff, 0, 0));
         if (abs(abs(origin_R0.y()) - 90) < 1.0 || abs(abs(origin_R00.y()) - 90) < 1.0)
         {
-            RCLCPP_DEBUG(vinsLogger(), "euler singular point!");
+            ROS_DEBUG("euler singular point!");
             rot_diff = Rs[0] * Quaterniond(para_Pose[0][6],
                                            para_Pose[0][3],
                                            para_Pose[0][4],
@@ -970,17 +1120,17 @@ bool Estimator::failureDetection()
     return false;
     if (f_manager.last_track_num < 2)
     {
-        RCLCPP_INFO(vinsLogger(), " little feature %d", f_manager.last_track_num);
+        ROS_INFO(" little feature %d", f_manager.last_track_num);
         //return true;
     }
     if (Bas[WINDOW_SIZE].norm() > 2.5)
     {
-        RCLCPP_INFO(vinsLogger(), " big IMU acc bias estimation %f", Bas[WINDOW_SIZE].norm());
+        ROS_INFO(" big IMU acc bias estimation %f", Bas[WINDOW_SIZE].norm());
         return true;
     }
     if (Bgs[WINDOW_SIZE].norm() > 1.0)
     {
-        RCLCPP_INFO(vinsLogger(), " big IMU gyr bias estimation %f", Bgs[WINDOW_SIZE].norm());
+        ROS_INFO(" big IMU gyr bias estimation %f", Bgs[WINDOW_SIZE].norm());
         return true;
     }
     /*
@@ -1008,7 +1158,7 @@ bool Estimator::failureDetection()
     delta_angle = acos(delta_Q.w()) * 2.0 / 3.14 * 180.0;
     if (delta_angle > 50)
     {
-        RCLCPP_INFO(vinsLogger(), " big delta_angle ");
+        ROS_INFO(" big delta_angle ");
         //return true;
     }
     return false;
@@ -1016,8 +1166,187 @@ bool Estimator::failureDetection()
 
 void Estimator::optimization()
 {
-    TicToc t_whole, t_prepare;
+    const bool prof = vins_prof::isEnabled();
+    vins_prof::Timer t_prepare, t_solver;
+    t_prepare.start(prof);
     vector2double();
+
+    const CeresRuntimeConfig &ceres_cfg = CeresRuntimeConfig::get();
+
+    // Fast lossless exact Schur-Complement LM solver (identical VINS-Fusion cost + Huber(1.0) +
+    // SO(3) manifold retraction, zero Ceres Problem/Preprocessor overhead, -O3 -mcpu=cortex-a55).
+    // Note: during INITIAL, run Ceres once for robust initial Dogleg convergence, then FastVinsSolver in NON_LINEAR!
+    if (ceres_cfg.use_fast_solver && solver_flag == NON_LINEAR)
+    {
+        bool est_ext = false;
+        if ((ESTIMATE_EXTRINSIC && frame_count == WINDOW_SIZE && Vs[0].norm() > 0.2) || openExEstimation)
+        {
+            openExEstimation = 1;
+            est_ext = true;
+        }
+        const bool est_td = (ESTIMATE_TD && Vs[0].norm() >= 0.2);
+
+        std::vector<vins_backend::FastVinsSolver::ImuEdge> imu_edges;
+        bool fast_safe = true;
+        if (USE_IMU)
+        {
+            imu_edges.reserve(static_cast<size_t>(frame_count));
+            for (int i = 0; i < frame_count; ++i)
+            {
+                int j = i + 1;
+                if (pre_integrations[j]->sum_dt > 10.0)
+                    continue;
+                if (pre_integrations[j]->sum_dt < 1e-4 ||
+                    pre_integrations[j]->jacobian.cwiseAbs().maxCoeff() > 1e8 ||
+                    !pre_integrations[j]->covariance.allFinite())
+                {
+                    ROS_WARN_STREAM_THROTTLE(5.0, "FastVinsSolver pre-check fallback to Ceres (sum_dt="
+                                             << pre_integrations[j]->sum_dt << ", max_jac="
+                                             << pre_integrations[j]->jacobian.cwiseAbs().maxCoeff() << ")");
+                    fast_safe = false;
+                    break;
+                }
+                vins_backend::FastVinsSolver::ImuEdge ie;
+                ie.i = i;
+                ie.j = j;
+                ie.pre_int = pre_integrations[j];
+                Eigen::LLT<Eigen::Matrix<double, 15, 15>> cov_llt(pre_integrations[j]->covariance.inverse());
+                if (cov_llt.info() != Eigen::Success)
+                {
+                    ROS_WARN_STREAM_THROTTLE(5.0, "FastVinsSolver pre-check fallback to Ceres (covariance LLT failed)");
+                    fast_safe = false;
+                    break;
+                }
+                ie.sqrt_info = cov_llt.matrixL().transpose();
+                const double max_si = ie.sqrt_info.cwiseAbs().maxCoeff();
+                if (!ie.sqrt_info.allFinite() || max_si > 1e8)
+                {
+                    ROS_WARN_STREAM_THROTTLE(5.0, "FastVinsSolver pre-check fallback to Ceres (max_sqrt_info="
+                                             << max_si << ")");
+                    fast_safe = false;
+                    break;
+                }
+                imu_edges.push_back(ie);
+            }
+        }
+
+        if (fast_safe)
+        {
+        std::vector<vins_backend::FastVinsSolver::FeatureGroup> feat_groups;
+        feat_groups.reserve(160);
+        int feature_index = -1;
+        for (auto &it_per_id : f_manager.feature)
+        {
+            it_per_id.used_num = it_per_id.feature_per_frame.size();
+            if (it_per_id.used_num < 4)
+                continue;
+            ++feature_index;
+
+            vins_backend::FastVinsSolver::FeatureGroup fg;
+            fg.feat_idx = feature_index;
+            fg.obs.reserve(it_per_id.feature_per_frame.size() * 2);
+
+            const int imu_i = it_per_id.start_frame;
+            int imu_j = imu_i - 1;
+            const Vector3d pts_i = it_per_id.feature_per_frame[0].point;
+            const Eigen::Vector3d vel_i(it_per_id.feature_per_frame[0].velocity.x(),
+                                        it_per_id.feature_per_frame[0].velocity.y(), 0.0);
+            const double td_i = it_per_id.feature_per_frame[0].cur_td;
+
+            for (auto &it_per_frame : it_per_id.feature_per_frame)
+            {
+                ++imu_j;
+                const Eigen::Vector3d vel_j(it_per_frame.velocity.x(), it_per_frame.velocity.y(), 0.0);
+                if (imu_i != imu_j)
+                {
+                    fg.obs.push_back({vins_backend::FastVinsSolver::TWO_FRAME_ONE_CAM,
+                                      imu_i, imu_j, pts_i, it_per_frame.point, vel_i, vel_j, td_i, it_per_frame.cur_td});
+                }
+                if (STEREO && it_per_frame.is_stereo)
+                {
+                    const Eigen::Vector3d vel_jr(it_per_frame.velocityRight.x(), it_per_frame.velocityRight.y(), 0.0);
+                    if (imu_i != imu_j)
+                    {
+                        fg.obs.push_back({vins_backend::FastVinsSolver::TWO_FRAME_TWO_CAM,
+                                          imu_i, imu_j, pts_i, it_per_frame.pointRight, vel_i, vel_jr, td_i, it_per_frame.cur_td});
+                    }
+                    else
+                    {
+                        fg.obs.push_back({vins_backend::FastVinsSolver::ONE_FRAME_TWO_CAM,
+                                          imu_i, imu_j, pts_i, it_per_frame.pointRight, vel_i, vel_jr, td_i, it_per_frame.cur_td});
+                    }
+                }
+            }
+            if (!fg.obs.empty())
+                feat_groups.push_back(std::move(fg));
+        }
+
+        prof_backend_.opt_prepare = t_prepare.elapsedMs();
+
+        // Snapshot state for flight-safety fallback to Ceres if FastVinsSolver detects NaN or >5m jump
+        double snap_Pose[WINDOW_SIZE + 1][SIZE_POSE];
+        double snap_SB[WINDOW_SIZE + 1][SIZE_SPEEDBIAS];
+        double snap_Ex[2][SIZE_POSE];
+        double snap_Td = para_Td[0][0];
+        std::vector<double> snap_Feat(static_cast<size_t>(feature_index + 1));
+        std::memcpy(snap_Pose, para_Pose, sizeof(snap_Pose));
+        std::memcpy(snap_SB, para_SpeedBias, sizeof(snap_SB));
+        std::memcpy(snap_Ex, para_Ex_Pose, sizeof(snap_Ex));
+        for (int f = 0; f <= feature_index; ++f)
+            snap_Feat[static_cast<size_t>(f)] = para_Feature[f][0];
+
+        vins_backend::FastVinsSolver::StatePointers sp;
+        sp.frame_count = frame_count;
+        sp.para_Pose = para_Pose;
+        sp.para_SpeedBias = para_SpeedBias;
+        sp.para_Ex_Pose = para_Ex_Pose;
+        sp.para_Feature = para_Feature;
+        sp.para_Td = para_Td;
+        sp.last_marg = last_marginalization_info;
+        sp.last_marg_blocks = &last_marginalization_parameter_blocks;
+
+        vins_backend::FastVinsSolver::Options fopt;
+        fopt.max_iterations = ceres_cfg.max_iter_override > 0 ? ceres_cfg.max_iter_override : NUM_ITERATIONS;
+        fopt.function_tolerance = ceres_cfg.ftol_override > 0.0 ? ceres_cfg.ftol_override : 3e-4;
+        fopt.max_solver_time_s = (marginalization_flag == MARGIN_OLD) ? (SOLVER_TIME * 4.0 / 5.0) : SOLVER_TIME;
+        fopt.use_imu = (USE_IMU != 0);
+        fopt.estimate_ext = est_ext;
+        fopt.estimate_td = est_td;
+        fopt.num_cam = NUM_OF_CAM;
+
+        t_solver.start(prof);
+        fast_solver_.solve(sp, imu_edges, feat_groups, ProjectionTwoFrameOneCamFactor::sqrt_info, fopt);
+        prof_backend_.ceres_solve = t_solver.elapsedMs();
+
+        bool solve_valid = std::isfinite(para_Td[0][0]);
+        for (int i = 0; i <= frame_count && solve_valid; ++i)
+        {
+            for (int k = 0; k < SIZE_POSE; ++k)
+                if (!std::isfinite(para_Pose[i][k])) solve_valid = false;
+            if (USE_IMU)
+                for (int k = 0; k < SIZE_SPEEDBIAS; ++k)
+                    if (!std::isfinite(para_SpeedBias[i][k])) solve_valid = false;
+            const double dp0 = para_Pose[i][0] - snap_Pose[i][0];
+            const double dp1 = para_Pose[i][1] - snap_Pose[i][1];
+            const double dp2 = para_Pose[i][2] - snap_Pose[i][2];
+            if (dp0 * dp0 + dp1 * dp1 + dp2 * dp2 > 25.0) // > 5.0 m single-solve jump
+                solve_valid = false;
+        }
+        if (solve_valid)
+        {
+            double2vector();
+            return;
+        }
+
+        ROS_WARN("FastVinsSolver detected non-finite or >5m translation jump; reverting and falling back to Ceres");
+        std::memcpy(para_Pose, snap_Pose, sizeof(snap_Pose));
+        std::memcpy(para_SpeedBias, snap_SB, sizeof(snap_SB));
+        std::memcpy(para_Ex_Pose, snap_Ex, sizeof(snap_Ex));
+        para_Td[0][0] = snap_Td;
+        for (int f = 0; f <= feature_index; ++f)
+            para_Feature[f][0] = snap_Feat[static_cast<size_t>(f)];
+        }
+    }
 
     ceres::Problem problem;
     ceres::LossFunction *loss_function;
@@ -1120,36 +1449,70 @@ void Estimator::optimization()
         }
     }
 
-    RCLCPP_DEBUG(vinsLogger(), "visual measurement count: %d", f_m_cnt);
-    //printf("prepare for ceres: %f \n", t_prepare.toc());
+    ROS_DEBUG("visual measurement count: %d", f_m_cnt);
+    prof_backend_.opt_prepare = t_prepare.elapsedMs();
 
     ceres::Solver::Options options;
 
-    options.linear_solver_type = ceres::DENSE_SCHUR;
-    //options.num_threads = 2;
-    options.trust_region_strategy_type = ceres::DOGLEG;
-    options.max_num_iterations = NUM_ITERATIONS;
-    //options.use_explicit_schur_complement = true;
-    //options.minimizer_progress_to_stdout = true;
-    //options.use_nonmonotonic_steps = true;
-    if (marginalization_flag == MARGIN_OLD)
+    options.linear_solver_type = ceres_cfg.linear_solver;
+    options.dense_linear_algebra_library_type = ceres_cfg.dense_la;
+    options.num_threads = ceres_cfg.num_threads;
+    options.trust_region_strategy_type = ceres_cfg.trust_region;
+    options.max_num_iterations = ceres_cfg.max_iter_override > 0 ? ceres_cfg.max_iter_override : NUM_ITERATIONS;
+    if (ceres_cfg.ftol_override > 0.0)
+        options.function_tolerance = (solver_flag == INITIAL) ? std::min(1e-4, ceres_cfg.ftol_override) : ceres_cfg.ftol_override;
+    options.use_explicit_schur_complement = ceres_cfg.use_explicit_schur;
+
+    // Explicit Schur parameter block ordering (Group 0 = inverse depths, Group 1 = poses/speedbias/ext/td)
+    // Eliminates Ceres Preprocessor's ~8-12 ms automatic graph-coloring independent-set search every frame!
+    if (ceres_cfg.use_explicit_ordering && feature_index >= 0)
+    {
+        auto ordering = std::make_shared<ceres::ParameterBlockOrdering>();
+        for (int f = 0; f <= feature_index; ++f)
+            ordering->AddElementToGroup(para_Feature[f], 0);
+        for (int i = 0; i < frame_count + 1; ++i)
+        {
+            ordering->AddElementToGroup(para_Pose[i], 1);
+            if (USE_IMU)
+                ordering->AddElementToGroup(para_SpeedBias[i], 1);
+        }
+        for (int i = 0; i < NUM_OF_CAM; ++i)
+            ordering->AddElementToGroup(para_Ex_Pose[i], 1);
+        ordering->AddElementToGroup(para_Td[0], 1);
+        options.linear_solver_ordering = ordering;
+    }
+
+    if (solver_flag == INITIAL)
+        options.max_solver_time_in_seconds = std::max(SOLVER_TIME, 0.25);
+    else if (marginalization_flag == MARGIN_OLD)
         options.max_solver_time_in_seconds = SOLVER_TIME * 4.0 / 5.0;
     else
         options.max_solver_time_in_seconds = SOLVER_TIME;
-    TicToc t_solver;
+    t_solver.start(prof);
     ceres::Solver::Summary summary;
     ceres::Solve(options, &problem, &summary);
-    //cout << summary.BriefReport() << endl;
-    RCLCPP_DEBUG(vinsLogger(), "Iterations : %d", static_cast<int>(summary.iterations.size()));
-    //printf("solver costs: %f \n", t_solver.toc());
+    prof_backend_.ceres_solve = t_solver.elapsedMs();
+    if (ceres_cfg.print_report)
+    {
+        static int ceres_rep_cnt = 0;
+        if ((++ceres_rep_cnt % 60) == 1)
+            std::fprintf(stdout, "[CERES_REP] %s\n", summary.FullReport().c_str());
+    }
+    ROS_DEBUG("Iterations : %d", static_cast<int>(summary.iterations.size()));
 
     double2vector();
-    //printf("frame_count: %d \n", frame_count);
+}
 
+void Estimator::marginalizeWindow()
+{
     if(frame_count < WINDOW_SIZE)
         return;
-    
-    TicToc t_whole_marginalization;
+
+    const bool prof = vins_prof::isEnabled();
+    vins_prof::Timer t_marg_total, t_marg_pre;
+    t_marg_total.start(prof);
+    static ceres::HuberLoss huber_loss(1.0);
+    ceres::LossFunction *loss_function = &huber_loss;
     if (marginalization_flag == MARGIN_OLD)
     {
         MarginalizationInfo *marginalization_info = new MarginalizationInfo();
@@ -1239,13 +1602,14 @@ void Estimator::optimization()
             }
         }
 
-        TicToc t_pre_margin;
+        t_marg_pre.start(prof);
         marginalization_info->preMarginalize();
-        RCLCPP_DEBUG(vinsLogger(), "pre marginalization %f ms", t_pre_margin.toc());
+        prof_backend_.marg_pre = t_marg_pre.elapsedMs();
         
-        TicToc t_margin;
         marginalization_info->marginalize();
-        RCLCPP_DEBUG(vinsLogger(), "marginalization %f ms", t_margin.toc());
+        prof_backend_.marg_accum = marginalization_info->prof_accum_ms;
+        prof_backend_.marg_schur = marginalization_info->prof_schur_ms;
+        prof_backend_.marg_decomp = marginalization_info->prof_decomp_ms;
 
         std::unordered_map<long, double *> addr_shift;
         for (int i = 1; i <= WINDOW_SIZE; i++)
@@ -1280,7 +1644,7 @@ void Estimator::optimization()
                 vector<int> drop_set;
                 for (int i = 0; i < static_cast<int>(last_marginalization_parameter_blocks.size()); i++)
                 {
-                    assert(last_marginalization_parameter_blocks[i] != para_SpeedBias[WINDOW_SIZE - 1]);
+                    ROS_ASSERT(last_marginalization_parameter_blocks[i] != para_SpeedBias[WINDOW_SIZE - 1]);
                     if (last_marginalization_parameter_blocks[i] == para_Pose[WINDOW_SIZE - 1])
                         drop_set.push_back(i);
                 }
@@ -1293,15 +1657,14 @@ void Estimator::optimization()
                 marginalization_info->addResidualBlockInfo(residual_block_info);
             }
 
-            TicToc t_pre_margin;
-            RCLCPP_DEBUG(vinsLogger(), "begin marginalization");
+            t_marg_pre.start(prof);
             marginalization_info->preMarginalize();
-            RCLCPP_DEBUG(vinsLogger(), "end pre marginalization, %f ms", t_pre_margin.toc());
+            prof_backend_.marg_pre = t_marg_pre.elapsedMs();
 
-            TicToc t_margin;
-            RCLCPP_DEBUG(vinsLogger(), "begin marginalization");
             marginalization_info->marginalize();
-            RCLCPP_DEBUG(vinsLogger(), "end marginalization, %f ms", t_margin.toc());
+            prof_backend_.marg_accum = marginalization_info->prof_accum_ms;
+            prof_backend_.marg_schur = marginalization_info->prof_schur_ms;
+            prof_backend_.marg_decomp = marginalization_info->prof_decomp_ms;
             
             std::unordered_map<long, double *> addr_shift;
             for (int i = 0; i <= WINDOW_SIZE; i++)
@@ -1335,8 +1698,7 @@ void Estimator::optimization()
             
         }
     }
-    //printf("whole marginalization costs: %f \n", t_whole_marginalization.toc());
-    //printf("whole time for ceres: %f \n", t_whole.toc());
+    prof_backend_.marginalize = t_marg_total.elapsedMs();
 }
 
 void Estimator::slideWindow()

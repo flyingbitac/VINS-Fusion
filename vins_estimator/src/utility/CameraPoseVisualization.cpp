@@ -66,10 +66,9 @@ void CameraPoseVisualization::add_edge(const Eigen::Vector3d& p0, const Eigen::V
     marker.scale.x = 0.005;
 
     marker.color.g = 1.0f;
-    marker.color.a = 1.0;
+    marker.color.a = 1.0f;
 
     geometry_msgs::msg::Point point0, point1;
-
     Eigen2Point(p0, point0);
     Eigen2Point(p1, point1);
 
@@ -90,10 +89,9 @@ void CameraPoseVisualization::add_loopedge(const Eigen::Vector3d& p0, const Eige
 
     marker.color.r = 1.0f;
     marker.color.b = 1.0f;
-    marker.color.a = 1.0;
+    marker.color.a = 1.0f;
 
     geometry_msgs::msg::Point point0, point1;
-
     Eigen2Point(p0, point0);
     Eigen2Point(p1, point1);
 
@@ -102,7 +100,6 @@ void CameraPoseVisualization::add_loopedge(const Eigen::Vector3d& p0, const Eige
 
     m_markers.push_back(marker);
 }
-
 
 void CameraPoseVisualization::add_pose(const Eigen::Vector3d& p, const Eigen::Quaterniond& q) {
     visualization_msgs::msg::Marker marker;
@@ -121,91 +118,58 @@ void CameraPoseVisualization::add_pose(const Eigen::Vector3d& p, const Eigen::Qu
     marker.pose.orientation.y = 0.0;
     marker.pose.orientation.z = 0.0;
 
-
     geometry_msgs::msg::Point pt_lt, pt_lb, pt_rt, pt_rb, pt_oc, pt_lt0, pt_lt1, pt_lt2;
 
-    Eigen2Point(q * (m_scale *imlt) + p, pt_lt);
-    Eigen2Point(q * (m_scale *imlb) + p, pt_lb);
-    Eigen2Point(q * (m_scale *imrt) + p, pt_rt);
-    Eigen2Point(q * (m_scale *imrb) + p, pt_rb);
-    Eigen2Point(q * (m_scale *lt0 ) + p, pt_lt0);
-    Eigen2Point(q * (m_scale *lt1 ) + p, pt_lt1);
-    Eigen2Point(q * (m_scale *lt2 ) + p, pt_lt2);
-    Eigen2Point(q * (m_scale *oc  ) + p, pt_oc);
+    Eigen2Point(q * (m_scale * imlt) + p, pt_lt);
+    Eigen2Point(q * (m_scale * imlb) + p, pt_lb);
+    Eigen2Point(q * (m_scale * imrt) + p, pt_rt);
+    Eigen2Point(q * (m_scale * imrb) + p, pt_rb);
+    Eigen2Point(q * (m_scale * lt0 ) + p, pt_lt0);
+    Eigen2Point(q * (m_scale * lt1 ) + p, pt_lt1);
+    Eigen2Point(q * (m_scale * lt2 ) + p, pt_lt2);
+    Eigen2Point(q * (m_scale * oc  ) + p, pt_oc);
 
     // image boundaries
-    marker.points.push_back(pt_lt);
-    marker.points.push_back(pt_lb);
-    marker.colors.push_back(m_image_boundary_color);
-    marker.colors.push_back(m_image_boundary_color);
-
-    marker.points.push_back(pt_lb);
-    marker.points.push_back(pt_rb);
-    marker.colors.push_back(m_image_boundary_color);
-    marker.colors.push_back(m_image_boundary_color);
-
-    marker.points.push_back(pt_rb);
-    marker.points.push_back(pt_rt);
-    marker.colors.push_back(m_image_boundary_color);
-    marker.colors.push_back(m_image_boundary_color);
-
-    marker.points.push_back(pt_rt);
-    marker.points.push_back(pt_lt);
-    marker.colors.push_back(m_image_boundary_color);
-    marker.colors.push_back(m_image_boundary_color);
+    marker.points.push_back(pt_lt); marker.points.push_back(pt_lb);
+    marker.colors.push_back(m_image_boundary_color); marker.colors.push_back(m_image_boundary_color);
+    marker.points.push_back(pt_lb); marker.points.push_back(pt_rb);
+    marker.colors.push_back(m_image_boundary_color); marker.colors.push_back(m_image_boundary_color);
+    marker.points.push_back(pt_rb); marker.points.push_back(pt_rt);
+    marker.colors.push_back(m_image_boundary_color); marker.colors.push_back(m_image_boundary_color);
+    marker.points.push_back(pt_rt); marker.points.push_back(pt_lt);
+    marker.colors.push_back(m_image_boundary_color); marker.colors.push_back(m_image_boundary_color);
 
     // top-left indicator
-    marker.points.push_back(pt_lt0);
-    marker.points.push_back(pt_lt1);
-    marker.colors.push_back(m_image_boundary_color);
-    marker.colors.push_back(m_image_boundary_color);
-
-    marker.points.push_back(pt_lt1);
-    marker.points.push_back(pt_lt2);
-    marker.colors.push_back(m_image_boundary_color);
-    marker.colors.push_back(m_image_boundary_color);
+    marker.points.push_back(pt_lt0); marker.points.push_back(pt_lt1);
+    marker.colors.push_back(m_image_boundary_color); marker.colors.push_back(m_image_boundary_color);
+    marker.points.push_back(pt_lt1); marker.points.push_back(pt_lt2);
+    marker.colors.push_back(m_image_boundary_color); marker.colors.push_back(m_image_boundary_color);
 
     // optical center connector
-    marker.points.push_back(pt_lt);
-    marker.points.push_back(pt_oc);
-    marker.colors.push_back(m_optical_center_connector_color);
-    marker.colors.push_back(m_optical_center_connector_color);
-
-
-    marker.points.push_back(pt_lb);
-    marker.points.push_back(pt_oc);
-    marker.colors.push_back(m_optical_center_connector_color);
-    marker.colors.push_back(m_optical_center_connector_color);
-
-    marker.points.push_back(pt_rt);
-    marker.points.push_back(pt_oc);
-    marker.colors.push_back(m_optical_center_connector_color);
-    marker.colors.push_back(m_optical_center_connector_color);
-
-    marker.points.push_back(pt_rb);
-    marker.points.push_back(pt_oc);
-    marker.colors.push_back(m_optical_center_connector_color);
-    marker.colors.push_back(m_optical_center_connector_color);
+    marker.points.push_back(pt_lt); marker.points.push_back(pt_oc);
+    marker.colors.push_back(m_optical_center_connector_color); marker.colors.push_back(m_optical_center_connector_color);
+    marker.points.push_back(pt_lb); marker.points.push_back(pt_oc);
+    marker.colors.push_back(m_optical_center_connector_color); marker.colors.push_back(m_optical_center_connector_color);
+    marker.points.push_back(pt_rt); marker.points.push_back(pt_oc);
+    marker.colors.push_back(m_optical_center_connector_color); marker.colors.push_back(m_optical_center_connector_color);
+    marker.points.push_back(pt_rb); marker.points.push_back(pt_oc);
+    marker.colors.push_back(m_optical_center_connector_color); marker.colors.push_back(m_optical_center_connector_color);
 
     m_markers.push_back(marker);
 }
 
 void CameraPoseVisualization::reset() {
-	m_markers.clear();
+    m_markers.clear();
 }
 
 void CameraPoseVisualization::publish_by(
-    const rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr &pub,
-    const std_msgs::msg::Header &header) {
-	if (!pub || !rclcpp::ok()) {
-		return;
-	}
-	visualization_msgs::msg::MarkerArray markerArray_msg;
-	
-	for(auto& marker : m_markers) {
-		marker.header = header;
-		markerArray_msg.markers.push_back(marker);
-	}
-
-	pub->publish(markerArray_msg);
+    const rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr& pub,
+    const std_msgs::msg::Header& header) {
+    if (!pub) return;
+    visualization_msgs::msg::MarkerArray markerArray_msg;
+    for (auto& marker : m_markers) {
+        marker.header = header;
+        markerArray_msg.markers.push_back(marker);
+    }
+    pub->publish(markerArray_msg);
 }

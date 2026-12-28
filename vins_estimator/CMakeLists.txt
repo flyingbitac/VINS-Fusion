@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.8)
+cmake_minimum_required(VERSION 3.16)
 project(vins)
 
 if(NOT CMAKE_BUILD_TYPE)
@@ -8,38 +8,59 @@ endif()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
-set(CMAKE_CXX_FLAGS_RELEASE "-O3 -Wall -g")
+
+include(CheckCXXCompilerFlag)
+set(VINS_OPT_FLAGS "-O3 -DNDEBUG -fno-math-errno -fno-trapping-math -Wall")
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+  check_cxx_compiler_flag("-mcpu=cortex-a55" HAS_MCPU_A55)
+  if(HAS_MCPU_A55)
+    set(VINS_OPT_FLAGS "${VINS_OPT_FLAGS} -mcpu=cortex-a55 -mtune=cortex-a55")
+  endif()
+endif()
+set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} ${VINS_OPT_FLAGS}")
 
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
-find_package(geometry_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
+find_package(geometry_msgs REQUIRED)
 find_package(visualization_msgs REQUIRED)
+find_package(builtin_interfaces REQUIRED)
 find_package(cv_bridge REQUIRED)
+find_package(image_transport REQUIRED)
+find_package(tf2 REQUIRED)
 find_package(tf2_ros REQUIRED)
 find_package(camera_models REQUIRED)
-find_package(OpenCV 4 REQUIRED)
+find_package(OpenCV REQUIRED)
 find_package(Ceres REQUIRED)
 find_package(Eigen3 REQUIRED)
+find_package(Threads REQUIRED)
 
-option(VINS_ENABLE_RKGPU "Build the optional RK3588 OpenGL ES GFTT backend" ON)
-set(RKGPU_LIBRARIES "")
-set(RKGPU_INCLUDE_DIRS "")
+# Optional Mali-G52 / OpenGL ES 3.1 headless compute frontend (auto-enabled on aarch64)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+  set(VINS_ENABLE_RKGPU_DEFAULT ON)
+else()
+  set(VINS_ENABLE_RKGPU_DEFAULT OFF)
+endif()
+option(VINS_ENABLE_RKGPU "Enable Mali-G52 headless EGL/GLES3.1 GPU GFTT acceleration" ${VINS_ENABLE_RKGPU_DEFAULT})
+
+set(VINS_RKGPU_LIBS "")
+set(VINS_RKGPU_DEFS "")
 if(VINS_ENABLE_RKGPU)
   find_path(EGL_INCLUDE_DIR EGL/egl.h)
   find_path(GLES3_INCLUDE_DIR GLES3/gl31.h)
-  find_library(EGL_LIBRARY EGL)
-  find_library(GLESV2_LIBRARY GLESv2)
+  find_library(EGL_LIBRARY NAMES EGL)
+  find_library(GLESV2_LIBRARY NAMES GLESv2)
   if(EGL_INCLUDE_DIR AND GLES3_INCLUDE_DIR AND EGL_LIBRARY AND GLESV2_LIBRARY)
-    add_compile_definitions(VINS_HAS_RKGPU=1)
-    set(RKGPU_INCLUDE_DIRS ${EGL_INCLUDE_DIR} ${GLES3_INCLUDE_DIR})
-    set(RKGPU_LIBRARIES ${EGL_LIBRARY} ${GLESV2_LIBRARY})
-    message(STATUS "RK GPU GFTT backend enabled")
+    message(STATUS "VINS-Fusion: Mali-G52 EGL/GLES3.1 GPU GFTT ENABLED (${EGL_LIBRARY}, ${GLESV2_LIBRARY})")
+    list(APPEND VINS_RKGPU_LIBS ${EGL_LIBRARY} ${GLESV2_LIBRARY})
+    list(APPEND VINS_RKGPU_DEFS VINS_HAS_RKGPU=1)
   else()
-    message(WARNING "EGL/GLES3 development files not found; building CPU-only frontend")
+    message(STATUS "VINS-Fusion: EGL/GLES3.1 headers/libs not found; building CPU-only NEON frontend")
   endif()
+else()
+  message(STATUS "VINS-Fusion: VINS_ENABLE_RKGPU=OFF; building CPU-only frontend")
 endif()
 
 add_library(vins_lib SHARED
@@ -62,28 +83,36 @@ add_library(vins_lib SHARED
   src/featureTracker/rkgpu_gftt.cpp
 )
 
+target_compile_definitions(vins_lib PUBLIC ${VINS_RKGPU_DEFS})
 target_include_directories(vins_lib PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
   ${OpenCV_INCLUDE_DIRS}
+  ${CERES_INCLUDE_DIRS}
   ${EIGEN3_INCLUDE_DIR}
-  ${RKGPU_INCLUDE_DIRS}
 )
+if(EGL_INCLUDE_DIR)
+  target_include_directories(vins_lib PRIVATE ${EGL_INCLUDE_DIR} ${GLES3_INCLUDE_DIR})
+endif()
 
 ament_target_dependencies(vins_lib
   rclcpp
   std_msgs
   sensor_msgs
-  geometry_msgs
   nav_msgs
+  geometry_msgs
   visualization_msgs
+  builtin_interfaces
   cv_bridge
+  image_transport
+  tf2
   tf2_ros
   camera_models
 )
-
 target_link_libraries(vins_lib
   ${OpenCV_LIBS}
-  Ceres::ceres
-  ${RKGPU_LIBRARIES}
+  ${CERES_LIBRARIES}
+  ${VINS_RKGPU_LIBS}
+  Threads::Threads
 )
 
 add_executable(vins_node src/rosNodeTest.cpp)
@@ -103,8 +132,25 @@ install(DIRECTORY launch/
   DESTINATION share/${PROJECT_NAME}/launch
 )
 
-install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../config/
+install(DIRECTORY ../config/
   DESTINATION share/${PROJECT_NAME}/config
 )
+
+if(BUILD_TESTING)
+  enable_testing()
+  add_executable(test_l1_math test/test_l1_math.cpp)
+  target_link_libraries(test_l1_math vins_lib)
+  add_test(NAME test_l1_math COMMAND test_l1_math)
+
+  add_executable(test_fast_gftt test/test_fast_gftt.cpp)
+  target_include_directories(test_fast_gftt PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${OpenCV_INCLUDE_DIRS})
+  target_link_libraries(test_fast_gftt ${OpenCV_LIBS})
+  add_test(NAME test_fast_gftt COMMAND test_fast_gftt)
+
+  add_executable(test_fast_pyrlk test/test_fast_pyrlk.cpp)
+  target_include_directories(test_fast_pyrlk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${OpenCV_INCLUDE_DIRS})
+  target_link_libraries(test_fast_pyrlk ${OpenCV_LIBS})
+  add_test(NAME test_fast_pyrlk COMMAND test_fast_pyrlk)
+endif()
 
 ament_package()

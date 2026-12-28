@@ -242,6 +242,7 @@ bool GlobalSFM::construct(int frame_num, Quaterniond* q, Vector3d* T, int l,
 */
 	//full BA
 	ceres::Problem problem;
+	ceres::Manifold* quaternion_manifold = new ceres::QuaternionManifold();
 	//cout << " begin full BA " << endl;
 	for (int i = 0; i < frame_num; i++)
 	{
@@ -254,7 +255,7 @@ bool GlobalSFM::construct(int frame_num, Quaterniond* q, Vector3d* T, int l,
 		c_rotation[i][2] = c_Quat[i].y();
 		c_rotation[i][3] = c_Quat[i].z();
 		problem.AddParameterBlock(c_rotation[i], 4);
-		problem.SetManifold(c_rotation[i], new ceres::QuaternionManifold());
+		problem.SetManifold(c_rotation[i], quaternion_manifold);
 		problem.AddParameterBlock(c_translation[i], 3);
 		if (i == l)
 		{
