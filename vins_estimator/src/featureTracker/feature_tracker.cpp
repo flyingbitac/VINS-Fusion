@@ -89,7 +89,11 @@ FeatureTracker::FeatureTracker()
     rkgpu_fallback_count = 0;
     skip_odd_stereo_ = readEnvBoolDefault("VINS_SKIP_ODD_STEREO", true);
     use_fast_gftt_ = readEnvBoolDefault("VINS_FAST_GFTT", true);
+#if defined(__aarch64__)
     use_fast_lk_ = readEnvBoolDefault("VINS_FAST_LK", true);
+#else
+    use_fast_lk_ = readEnvBoolDefault("VINS_FAST_LK", false);
+#endif
     use_pred_lk_ = readEnvBoolDefault("VINS_PRED_LK", true);
     use_fast_stereo_lk_ = readEnvBoolDefault("VINS_FAST_STEREO_LK", true);
     use_fe_helper_ = readEnvBoolDefault("VINS_FE_HELPER", false);
