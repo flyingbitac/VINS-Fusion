@@ -36,9 +36,13 @@ def _cleanup_temp_file(path: str) -> None:
 
 def _launch_setup(context, *args, **kwargs):
     vins_share = get_package_share_directory('vins')
+    bfc_share = get_package_share_directory('basic_flight_control')
     realsense_share = get_package_share_directory('realsense2_camera')
 
     vins_config_file = LaunchConfiguration('config_file').perform(context)
+    pose_bridge_config = LaunchConfiguration('pose_bridge_config').perform(context).strip()
+    if not pose_bridge_config:
+        pose_bridge_config = os.path.join(bfc_share, 'config', 'pose_bridge_real.yaml')
     fcu_dev = LaunchConfiguration('fcu_dev').perform(context)
     fcu_baud = LaunchConfiguration('fcu_baud').perform(context)
     fmu_ns = LaunchConfiguration('fmu_ns').perform(context)
@@ -124,6 +128,27 @@ def _launch_setup(context, *args, **kwargs):
         )
     )
 
+    bridge_launch_args = {
+        'node_name': 'bridge_pose',
+        'config_file': pose_bridge_config,
+        'use_sim_time': 'false',
+    }
+    if fmu_ns.strip():
+        bridge_launch_args['fmu_ns'] = fmu_ns.strip()
+    actions.append(
+        GroupAction(
+            scoped=True,
+            actions=[
+                IncludeLaunchDescription(
+                    PythonLaunchDescriptionSource(
+                        os.path.join(bfc_share, 'launch', 'bridge_pose.launch.py')
+                    ),
+                    launch_arguments=bridge_launch_args.items(),
+                )
+            ],
+        )
+    )
+
     # 2. RealSense D455 via native ROS 2 rs_launch.py parameters (scoped so
     # rs_launch.py's config_file argument cannot clobber VINS's config_file).
     realsense_launch = GroupAction(
@@ -197,7 +222,11 @@ def _launch_setup(context, *args, **kwargs):
 
 def generate_launch_description():
     vins_share = get_package_share_directory('vins')
+    bfc_share = get_package_share_directory('basic_flight_control')
     default_config = os.path.join(vins_share, 'config', 'fast_drone_250.yaml')
+    default_pose_bridge_config = os.path.join(
+        bfc_share, 'config', 'pose_bridge_real.yaml'
+    )
 
     return LaunchDescription([
         DeclareLaunchArgument('fcu_dev', default_value='/dev/ttyS6'),
@@ -206,6 +235,9 @@ def generate_launch_description():
             'fmu_ns', default_value=os.environ.get('DIFFAERO_PX4_NS', '')
         ),
         DeclareLaunchArgument('use_uxrce_agent', default_value='true'),
+        DeclareLaunchArgument(
+            'pose_bridge_config', default_value=default_pose_bridge_config
+        ),
         DeclareLaunchArgument('imu_topic', default_value='/px4/imu/data'),
         DeclareLaunchArgument('odom_topic', default_value='/px4/odometry'),
         DeclareLaunchArgument('vins_feat_cnt', default_value='150'),
