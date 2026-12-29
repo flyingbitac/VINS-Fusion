@@ -11,7 +11,7 @@
 
 #pragma once
 
-#include <cassert>
+#include "../utility/vins_log.h"
 #include <ceres/ceres.h>
 #include <Eigen/Dense>
 #include "../utility/utility.h"

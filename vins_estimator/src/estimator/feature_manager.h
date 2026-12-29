@@ -19,8 +19,7 @@ using namespace std;
 #include <eigen3/Eigen/Dense>
 using namespace Eigen;
 
-#include <cassert>
-#include <rclcpp/rclcpp.hpp>
+#include "../utility/vins_log.h"
 
 #include "parameters.h"
 #include "../utility/tic_toc.h"

@@ -19,8 +19,7 @@ using namespace std;
 
 #include <eigen3/Eigen/Dense>
 using namespace Eigen;
-#include <rclcpp/rclcpp.hpp>
-#include "../utility/ros_compat.h"
+#include "../utility/vins_log.h"
 
 /* This class help you to calibrate extrinsic rotation between imu and camera when your totally don't konw the extrinsic parameter */
 class InitialEXRotation

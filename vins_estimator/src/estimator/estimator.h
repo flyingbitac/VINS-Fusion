@@ -12,8 +12,8 @@
 #include <thread>
 #include <atomic>
 #include <mutex>
+#include <condition_variable>
 #include <std_msgs/msg/header.hpp>
-#include <std_msgs/msg/float32.hpp>
 #include <ceres/ceres.h>
 #include <unordered_map>
 #include <queue>
@@ -25,6 +25,8 @@
 #include "feature_manager.h"
 #include "../utility/utility.h"
 #include "../utility/tic_toc.h"
+#include "../utility/vins_profiler.h"
+#include "../factor/fast_vins_solver.h"
 #include "../initial/solve_5pts.h"
 #include "../initial/initial_sfm.h"
 #include "../initial/initial_alignment.h"
@@ -54,8 +56,8 @@ class Estimator
     void processImage(const map<int, vector<pair<int, Eigen::Matrix<double, 7, 1>>>> &image, const double header);
     void processMeasurements();
     void changeSensorType(int use_imu, int use_stereo);
+    void warmupFrontend();
     void shutdownFrontend();
-    void stopProcessThread();
 
     // internal
     void clearState();
@@ -66,6 +68,7 @@ class Estimator
     void slideWindowNew();
     void slideWindowOld();
     void optimization();
+    void marginalizeWindow();
     void vector2double();
     void double2vector();
     bool failureDetection();
@@ -97,6 +100,7 @@ class Estimator
 
     std::mutex mProcess;
     std::mutex mBuf;
+    std::condition_variable cvBuf;
     std::mutex mPropagate;
     queue<pair<double, Eigen::Vector3d>> accBuf;
     queue<pair<double, Eigen::Vector3d>> gyrBuf;
@@ -178,4 +182,8 @@ class Estimator
 
     bool initFirstPoseFlag;
     bool initThreadFlag;
+    bool early_odom_published_ = false;
+
+    vins_prof::BackendTimings prof_backend_;
+    vins_backend::FastVinsSolver fast_solver_;
 };
