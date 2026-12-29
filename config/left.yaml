@@ -10,7 +10,7 @@ distortion_parameters:
    p1: 0
    p2: 0
 projection_parameters:
-   fx: 388.774102
-   fy: 389.4270606
-   cx: 319.6759224
-   cy: 243.9726029
+   fx: 390.1199092
+   fy: 390.7523363
+   cx: 319.4924555
+   cy: 244.954935
